@@ -14,9 +14,20 @@ import numpy as np
 import pandas as pd
 
 
+VITAL_7D_FEATURES: List[str] = [
+    "hrv_mean_pp",
+    "hrv_sdnn",
+    "hrv_rmssd",
+    "bpm_base_mean",
+    "hrv_mean_pp_abs",
+    "hrv_sdnn_abs",
+    "hrv_rmssd_abs",
+]
+
 VITAL_KEYWORDS = (
     "bpm",
     "bvp",
+    "hrv",
     "hr",
     "ibi",
     "rmssd",
@@ -272,6 +283,51 @@ def load_embeddings_and_meta(
     )
 
 
+def _append_hrv_features_if_needed(
+    base_matrix: Optional[np.ndarray],
+    base_names: List[str],
+    meta_df: pd.DataFrame,
+    data_dir: Path,
+    window_size: str,
+    log,
+) -> Tuple[Optional[np.ndarray], List[str]]:
+    """既存の明示的特徴量に HRV 4大指標 (mean_pp, rmssd, sdnn, sd2_sd1) が含まれていなければ追加する"""
+    if base_matrix is None or not base_names:
+        return base_matrix, base_names
+
+    try:
+        from features import HRV_FEATURE_NAMES, compute_causal_hrv_features
+    except Exception as e:
+        log.warning(f"⚠️ HRV 特徴量モジュールの読み込みをスキップします: {e}")
+        return base_matrix, base_names
+
+    if all(name in base_names for name in HRV_FEATURE_NAMES):
+        return base_matrix, base_names
+
+    try:
+        cache_path = data_dir / f"hrv_features_{window_size}.csv"
+        hrv_matrix, hrv_names = compute_causal_hrv_features(
+            meta_df=meta_df,
+            window_size=window_size,
+            window_sec=45.0,
+            fs=50.0,
+            min_peaks=10,
+            cache_path=cache_path,
+            log=log,
+        )
+        missing_indices = [i for i, n in enumerate(hrv_names) if n not in base_names]
+        if missing_indices:
+            add_mat = hrv_matrix[:, missing_indices]
+            add_names = [hrv_names[i] for i in missing_indices]
+            combined_mat = np.concatenate([base_matrix, add_mat], axis=1).astype(np.float32)
+            combined_names = list(base_names) + add_names
+            return combined_mat, combined_names
+    except Exception as e:
+        log.warning(f"⚠️ HRV 特徴量の算出をスキップします: {e}")
+
+    return base_matrix, base_names
+
+
 def load_explicit_features(
     meta_df: pd.DataFrame,
     input_data_dir: Path,
@@ -279,7 +335,7 @@ def load_explicit_features(
     window_size: str,
     log,
 ) -> Tuple[Optional[np.ndarray], List[str]]:
-    """明示的物理特徴量 (20次元: EAR, 頭部姿勢, 視線, BPM統計量) をロードまたは算出"""
+    """明示的物理特徴量 (EAR, 頭部姿勢, 視線, BPM統計量 + 過去45秒 HRV 4指標) をロードまたは算出"""
     # 1. すでに meta_df に明示的特徴量が含まれている場合
     exclude_cols = {
         "username", "subject_id", "label", "label_mean", "target_label",
@@ -296,7 +352,9 @@ def load_explicit_features(
     ]
     if len(stat_cols) >= 15:
         log.info(f"✓ メタデータから直接 {len(stat_cols)} 次元の明示的物理特徴量を検出しました: {stat_cols[:4]} ...")
-        return meta_df[stat_cols].values.astype(np.float32), stat_cols
+        return _append_hrv_features_if_needed(
+            meta_df[stat_cols].values.astype(np.float32), stat_cols, meta_df, data_dir, window_size, log
+        )
 
     # 1b. Split 別 meta_*_soft_labeled.csv に統計量列が含まれている場合
     soft_meta_dfs = []
@@ -316,7 +374,9 @@ def load_explicit_features(
         if len(s_cols) >= 15:
             if len(combined_soft) == len(meta_df) and "username" not in meta_df.columns:
                 log.info(f"✓ meta_*_soft_labeled.csv から {len(s_cols)} 次元の明示的物理特徴量を検出しました")
-                return combined_soft[s_cols].values.astype(np.float32), s_cols
+                return _append_hrv_features_if_needed(
+                    combined_soft[s_cols].values.astype(np.float32), s_cols, meta_df, data_dir, window_size, log
+                )
             elif "username" in meta_df.columns and "username" in combined_soft.columns:
                 try:
                     from clustering.analysis.metrics import _align_features_by_keys
@@ -326,7 +386,9 @@ def load_explicit_features(
                         source_features=combined_soft[s_cols],
                     )
                     log.info(f"✓ meta_*_soft_labeled.csv からキー結合により {len(s_cols)} 次元の明示的物理特徴量を検出しました")
-                    return aligned_soft.values.astype(np.float32), s_cols
+                    return _append_hrv_features_if_needed(
+                        aligned_soft.values.astype(np.float32), s_cols, meta_df, data_dir, window_size, log
+                    )
                 except ValueError as ve:
                     log.warning(f"⚠️ meta_*_soft_labeled.csv のキー結合をスキップします: {ve}")
 
@@ -384,16 +446,106 @@ def load_explicit_features(
                 log.info(
                     f"✓ X_windows.npy からキー結合により {len(stat_names)} 次元の明示的物理特徴量を算出しました"
                 )
-                return aligned_df.values.astype(np.float32), stat_names
+                base_matrix = aligned_df.values.astype(np.float32)
+                base_names = stat_names
             elif len(stat_matrix) == len(meta_df):
                 log.info(f"✓ X_windows.npy から {len(stat_names)} 次元の明示的物理特徴量を算出しました")
-                return stat_matrix.astype(np.float32), stat_names
+                base_matrix = stat_matrix.astype(np.float32)
+                base_names = stat_names
             else:
                 raise ValueError(
                     f"X_windows サンプル数 ({len(stat_matrix)}) と meta_df 行数 ({len(meta_df)}) が一致せず、"
                     "キー結合用の metadata.csv も利用できません。"
                 )
+            return _append_hrv_features_if_needed(
+                base_matrix, base_names, meta_df, data_dir, window_size, log
+            )
     except Exception as e:
         log.warning(f"明示的特徴量の取得をスキップします: {e}")
 
     return None, []
+
+
+def load_production_p7a_dataset(
+    hr_dir: Path,
+    learning_root: Path,
+    window_size: str,
+    log,
+) -> Tuple[np.ndarray, np.ndarray, pd.DataFrame, Optional[np.ndarray], List[str]]:
+    """
+    Production P7-A 用の hr_only データセットと明示的特徴量を一時キャッシュ経由で読み込みます。
+    """
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="p7a_hrv_cache_") as tmp_cache:
+        emb_vis, emb_bio, meta_df = load_embeddings_and_meta(
+            data_dir=hr_dir,
+            input_data_dir=hr_dir,
+            learning_root=learning_root,
+            window_size=window_size,
+            log=log,
+        )
+        explicit_feats, explicit_names = load_explicit_features(
+            meta_df=meta_df,
+            input_data_dir=hr_dir,
+            data_dir=Path(tmp_cache),
+            window_size=window_size,
+            log=log,
+        )
+    return emb_vis, emb_bio, meta_df, explicit_feats, explicit_names
+
+
+def assemble_visual_and_vital_features(
+    pls_model,
+    emb_vis: np.ndarray,
+    emb_bio: np.ndarray,
+    explicit_feats: np.ndarray,
+    explicit_names: List[str],
+    subjects: Sequence,
+    vital_feature_names: Optional[List[str]] = None,
+    apply_subject_norm: bool = True,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """
+    被験者別Zスコア標準化 → 教師あり PLS → Visual (19d) / Vital (7d) 特徴量行列を構築します。
+    """
+    if vital_feature_names is None:
+        vital_feature_names = list(VITAL_7D_FEATURES)
+
+    if apply_subject_norm:
+        vis_in = standardize_subject_wise(emb_vis, subjects)
+        bio_in = standardize_subject_wise(emb_bio, subjects)
+        stat_norm = standardize_subject_wise(explicit_feats, subjects)
+    else:
+        vis_in = np.asarray(emb_vis, dtype=np.float32)
+        bio_in = np.asarray(emb_bio, dtype=np.float32)
+        stat_norm = np.asarray(explicit_feats, dtype=np.float32)
+
+    z_pls = pls_model.transform(vis_in, bio_in)
+    vis_pls = z_pls[:, : pls_model.n_vis].astype(np.float32)
+
+    vis_indices, _ = split_modality_feature_indices(
+        n_vis_pls=pls_model.n_vis,
+        n_bio_pls=pls_model.n_bio,
+        explicit_names=explicit_names,
+        n_explicit=stat_norm.shape[1],
+    )
+    X_full = np.concatenate([z_pls, stat_norm], axis=1)
+    X_visual = X_full[:, vis_indices].astype(np.float32)
+
+    abs_base_cols = {
+        "hrv_mean_pp_abs": "hrv_mean_pp",
+        "hrv_sdnn_abs": "hrv_sdnn",
+        "hrv_rmssd_abs": "hrv_rmssd",
+    }
+    vital_cols = []
+    for fname in vital_feature_names:
+        if fname in abs_base_cols:
+            src_idx = explicit_names.index(abs_base_cols[fname])
+            vital_cols.append(np.abs(stat_norm[:, src_idx]).astype(np.float32))
+        elif fname in explicit_names:
+            src_idx = explicit_names.index(fname)
+            vital_cols.append(stat_norm[:, src_idx].astype(np.float32))
+        else:
+            raise KeyError(f"Vital feature '{fname}' not found in explicit_names.")
+    X_vital = np.column_stack(vital_cols).astype(np.float32)
+    return vis_pls, X_visual, X_vital

@@ -13,12 +13,24 @@ import pandas as pd
 from sklearn.model_selection import LeaveOneGroupOut
 
 try:
-    from ..metrics import compute_fold_metrics, compute_oof_and_fold_summary
+    from ..metrics import (
+        compute_fold_metrics,
+        compute_oof_and_fold_summary,
+        evaluate_oof_by_subject,
+        extract_production_metrics_summary,
+    )
+    from ..temporal_smoothing import apply_causal_temporal_smoothing, resolve_temporal_smoothing_config
     from ..threshold_decision.criteria import find_optimal_threshold, normalize_criterion_name
     from .models import create_meta_model, normalize_meta_model_name
     from .reporter import generate_visualizations, save_markdown_report
 except (ImportError, ValueError):
-    from downstream_task.metrics import compute_fold_metrics, compute_oof_and_fold_summary
+    from downstream_task.metrics import (
+        compute_fold_metrics,
+        compute_oof_and_fold_summary,
+        evaluate_oof_by_subject,
+        extract_production_metrics_summary,
+    )
+    from downstream_task.temporal_smoothing import apply_causal_temporal_smoothing, resolve_temporal_smoothing_config
     from downstream_task.threshold_decision.criteria import find_optimal_threshold, normalize_criterion_name
     from downstream_task.meta_model.models import create_meta_model, normalize_meta_model_name
     from downstream_task.meta_model.reporter import generate_visualizations, save_markdown_report
@@ -49,6 +61,17 @@ def run_single_meta_model_loso(
     dt_cfg = cfg.get("downstream_task", {}) if cfg else {}
     loso_cfg = cfg.get("loso_cv", {}) if cfg else {}
     th_cfg = dt_cfg.get("threshold_decision", {})
+    ts_cfg = resolve_temporal_smoothing_config(cfg, stage="meta_model")
+    ts_tag = (
+        f"{ts_cfg['method']}(w={ts_cfg['window']},a={ts_cfg['alpha']})"
+        if ts_cfg["active_for_stage"]
+        else "none"
+    )
+    ts_desc = (
+        f"{ts_cfg['method']}(window={ts_cfg['window']}, alpha={ts_cfg['alpha']})"
+        if ts_cfg["active_for_stage"]
+        else "off"
+    )
 
     seed = int(loso_cfg.get("random_state", dt_cfg.get("random_state", 42)))
     save_plots = bool(dt_cfg.get("save_plots", True))
@@ -97,7 +120,7 @@ def run_single_meta_model_loso(
     log.info(
         f"▶ [Meta Model: {canonical_name.upper()}] LOSO-CV 開始 "
         f"(Visual='{selected_visual_model}', Vital='{selected_vital_model}', "
-        f"Folds={n_users}, Threshold={th_criterion})"
+        f"Folds={n_users}, Threshold={th_criterion}, TemporalSmoothing={ts_desc})"
     )
     start_time = time.time()
 
@@ -142,6 +165,14 @@ def run_single_meta_model_loso(
         )
 
         y_pred_te = meta_reg.predict(X_te).astype(np.float32)
+        if ts_cfg["active_for_stage"]:
+            y_pred_te = apply_causal_temporal_smoothing(
+                y_pred_te,
+                meta_df=meta_df.iloc[test_idx],
+                method=ts_cfg["method"],
+                window=ts_cfg["window"],
+                alpha=ts_cfg["alpha"],
+            ).astype(np.float32)
         oof_meta_preds[test_idx] = y_pred_te
         fold_models.append(meta_reg)
 
@@ -213,6 +244,7 @@ def run_single_meta_model_loso(
     oof_df["threshold_criterion"] = th_criterion
     oof_df["y_pred_oof"] = oof_meta_preds
     oof_df["y_pred_binary"] = (oof_meta_preds >= fold_thresholds_arr).astype(int)
+    oof_df["temporal_smoothing"] = ts_tag
     oof_csv = meta_output_dir / f"loso_{tag}_oof_predictions.csv"
     oof_df.to_csv(oof_csv, index=False)
 
@@ -236,6 +268,7 @@ def run_single_meta_model_loso(
             "selected_visual_model": selected_visual_model,
             "selected_vital_model": selected_vital_model,
             "threshold_criterion": th_criterion,
+            "temporal_smoothing": ts_cfg,
             "mean_optimal_threshold": eval_res["optimal_threshold_mean"],
             "std_optimal_threshold": eval_res["optimal_threshold_std"],
             "final_coefficients": final_meta_reg.get_coefficients(),
@@ -330,3 +363,188 @@ def run_single_meta_model_loso(
         "report_path": str(report_path),
     })
     return eval_res
+
+
+META_2FEAT_NAMES: List[str] = ["p_vis", "p_vital"]
+META_4FEAT_NAMES: List[str] = ["p_vis", "p_vital", "p_vis_x_vital", "p_vis_minus_vital"]
+
+
+def build_meta_interaction_features(
+    p_vis: np.ndarray,
+    p_vital: np.ndarray,
+    variant: str = "4feat",
+) -> np.ndarray:
+    """
+    Visual / Vital 予測確率配列から Meta Model 用の特徴量行列 (2変数 または 4変数交互作用版) を構築します。
+    """
+    pv = np.asarray(p_vis, dtype=np.float64).ravel()
+    pb = np.asarray(p_vital, dtype=np.float64).ravel()
+    if str(variant).lower().startswith("2"):
+        return np.column_stack([pv, pb])
+    return np.column_stack([pv, pb, pv * pb, pv - pb])
+
+
+def run_production_p7a_meta_loso(
+    X_meta: np.ndarray,
+    fnames: List[str],
+    meta_df: pd.DataFrame,
+    oof_gmm_soft_vis: np.ndarray,
+    oof_sample_weight: np.ndarray,
+    oof_thresholds: np.ndarray,
+    cfg_loso: dict,
+    seed: int,
+    ema_method: str,
+    ema_alpha: float,
+) -> tuple[Dict[str, float], Dict]:
+    """
+    Production P7-A 用の Meta Model (LogisticRegression) LOSO-CV 検証を実行します。
+    """
+    subject_col = "username" if "username" in meta_df.columns else "subject_id"
+    label_col = "label" if "label" in meta_df.columns else "label_mean"
+    subjects = meta_df[subject_col].astype(str).values
+    labels = meta_df[label_col].values.astype(float)
+    n_samples = len(meta_df)
+
+    logo = LeaveOneGroupOut()
+    oof_m = np.full(n_samples, np.nan, dtype=np.float32)
+    fold_coefs: List[Dict[str, float]] = []
+
+    for train_idx, test_idx in logo.split(X_meta, labels, groups=subjects):
+        mreg = create_meta_model("logistic_regression", cfg=cfg_loso, random_state=seed)
+        mreg.fit(
+            X=X_meta[train_idx],
+            y=oof_gmm_soft_vis[train_idx],
+            sample_weight=oof_sample_weight[train_idx],
+            feature_names=fnames,
+        )
+        fold_coefs.append(mreg.get_coefficients())
+        yp = mreg.predict(X_meta[test_idx]).astype(np.float32)
+        yp = apply_causal_temporal_smoothing(
+            yp, meta_df=meta_df.iloc[test_idx], method=ema_method, window=3, alpha=ema_alpha
+        ).astype(np.float32)
+        oof_m[test_idx] = yp
+
+    eval_m = evaluate_oof_by_subject(oof_m, meta_df, oof_thresholds)
+    coef_stats: Dict[str, Dict[str, float]] = {}
+    for k in list(fnames) + ["intercept"]:
+        vals = [float(c.get(k, 0.0)) for c in fold_coefs]
+        coef_stats[k] = {
+            "mean": round(float(np.mean(vals)), 6),
+            "std": round(float(np.std(vals, ddof=1)), 6),
+        }
+    return extract_production_metrics_summary(eval_m), coef_stats
+
+
+def train_and_save_production_p7a_meta(
+    output_dir: Path,
+    oof_vis_ema: np.ndarray,
+    oof_vit_ema: np.ndarray,
+    oof_gmm_soft_vis: np.ndarray,
+    oof_sample_weight: np.ndarray,
+    meta_df: pd.DataFrame,
+    oof_thresholds: np.ndarray,
+    mean_optimal_threshold: float,
+    cfg_loso: dict,
+    window_size: str,
+    seed: int,
+    ema_target: str,
+    ema_method: str,
+    ema_alpha: float,
+) -> Dict:
+    """
+    Production P7-A 用の Meta Model (2変数版 & 4変数交互作用版 LogisticRegression) の
+    LOSO-CV 検証および本番モデル保存を実行します。
+    """
+    output_dir.mkdir(parents=True, exist_ok=True)
+    X_meta_2f = build_meta_interaction_features(oof_vis_ema, oof_vit_ema, variant="2feat")
+    X_meta_4f = build_meta_interaction_features(oof_vis_ema, oof_vit_ema, variant="4feat")
+
+    metrics_2f, loso_coefs_2f = run_production_p7a_meta_loso(
+        X_meta=X_meta_2f,
+        fnames=META_2FEAT_NAMES,
+        meta_df=meta_df,
+        oof_gmm_soft_vis=oof_gmm_soft_vis,
+        oof_sample_weight=oof_sample_weight,
+        oof_thresholds=oof_thresholds,
+        cfg_loso=cfg_loso,
+        seed=seed,
+        ema_method=ema_method,
+        ema_alpha=ema_alpha,
+    )
+    metrics_4f, loso_coefs_4f = run_production_p7a_meta_loso(
+        X_meta=X_meta_4f,
+        fnames=META_4FEAT_NAMES,
+        meta_df=meta_df,
+        oof_gmm_soft_vis=oof_gmm_soft_vis,
+        oof_sample_weight=oof_sample_weight,
+        oof_thresholds=oof_thresholds,
+        cfg_loso=cfg_loso,
+        seed=seed,
+        ema_method=ema_method,
+        ema_alpha=ema_alpha,
+    )
+
+    meta_2f = create_meta_model("logistic_regression", cfg=cfg_loso, random_state=seed)
+    meta_2f.fit(
+        X=X_meta_2f,
+        y=oof_gmm_soft_vis,
+        sample_weight=oof_sample_weight,
+        feature_names=META_2FEAT_NAMES,
+    )
+    meta_2f_path = output_dir / "meta_logreg_2feat.joblib"
+    meta_2f.save(
+        meta_2f_path,
+        extra_metadata={
+            "production_pattern": "P7-A",
+            "variant": "2feat",
+            "window_size": window_size,
+            "optimal_threshold": mean_optimal_threshold,
+            "temporal_smoothing": {
+                "enabled": True,
+                "target": ema_target,
+                "method": ema_method,
+                "alpha": ema_alpha,
+            },
+            "production_coefficients": meta_2f.get_coefficients(),
+            "loso_fold_coefficients": loso_coefs_2f,
+            "loso_metrics": metrics_2f,
+        },
+    )
+
+    meta_4f = create_meta_model("logistic_regression", cfg=cfg_loso, random_state=seed)
+    meta_4f.fit(
+        X=X_meta_4f,
+        y=oof_gmm_soft_vis,
+        sample_weight=oof_sample_weight,
+        feature_names=META_4FEAT_NAMES,
+    )
+    meta_4f_path = output_dir / "meta_logreg_4feat.joblib"
+    meta_4f.save(
+        meta_4f_path,
+        extra_metadata={
+            "production_pattern": "P7-A",
+            "variant": "4feat_interaction",
+            "window_size": window_size,
+            "optimal_threshold": mean_optimal_threshold,
+            "temporal_smoothing": {
+                "enabled": True,
+                "target": ema_target,
+                "method": ema_method,
+                "alpha": ema_alpha,
+            },
+            "production_coefficients": meta_4f.get_coefficients(),
+            "loso_fold_coefficients": loso_coefs_4f,
+            "loso_metrics": metrics_4f,
+        },
+    )
+
+    return {
+        "metrics_2feat": metrics_2f,
+        "metrics_4feat": metrics_4f,
+        "loso_coefs_2feat": loso_coefs_2f,
+        "loso_coefs_4feat": loso_coefs_4f,
+        "meta_2feat_coefs": {k: round(float(v), 6) for k, v in meta_2f.get_coefficients().items()},
+        "meta_4feat_coefs": {k: round(float(v), 6) for k, v in meta_4f.get_coefficients().items()},
+        "meta_2feat_path": meta_2f_path,
+        "meta_4feat_path": meta_4f_path,
+    }

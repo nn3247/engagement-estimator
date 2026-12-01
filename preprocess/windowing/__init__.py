@@ -16,6 +16,10 @@ try:
         process_all_files_for_windowing,
         run_windowing,
     )
+    from .hrv_windowing import (
+        attach_hrv_features_to_df,
+        run_hrv_windowing,
+    )
 except ImportError:
     from trim_margins import (
         DEFAULT_TRIM_MARGINS,
@@ -30,6 +34,10 @@ except ImportError:
         process_all_files_for_windowing,
         run_windowing,
     )
+    from hrv_windowing import (
+        attach_hrv_features_to_df,
+        run_hrv_windowing,
+    )
 
 __all__ = [
     "DEFAULT_TRIM_MARGINS",
@@ -39,4 +47,6 @@ __all__ = [
     "create_sliding_windows_from_df",
     "process_all_files_for_windowing",
     "run_windowing",
+    "attach_hrv_features_to_df",
+    "run_hrv_windowing",
 ]

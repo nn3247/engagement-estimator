@@ -15,7 +15,13 @@ from .models import (
     normalize_base_model_name,
     create_base_model,
 )
-from .runner import LOSOFoldData, prepare_loso_folds, run_single_base_model_loso
+from .runner import (
+    LOSOFoldData,
+    prepare_loso_folds,
+    run_production_p7a_base_loso,
+    run_single_base_model_loso,
+    train_and_save_production_p7a_base,
+)
 from .pipeline import BaseModelPipeline
 from .reporter import (
     save_modality_comparison_report,
@@ -37,6 +43,8 @@ __all__ = [
     "LOSOFoldData",
     "prepare_loso_folds",
     "run_single_base_model_loso",
+    "run_production_p7a_base_loso",
+    "train_and_save_production_p7a_base",
     "BaseModelPipeline",
     "save_modality_comparison_report",
     "save_overall_base_model_report",

@@ -15,7 +15,7 @@ paths:
 
 dataset:
   # ウィンドウサイズ（5s, 10s, 15s など）
-  window_size: "10s"
+  window_size: "15s"
   # GroupShuffleSplit によるデータ分割設定
   group_col: "username"
   test_size: 0.15
@@ -66,7 +66,14 @@ clustering:
 
   # GMM パラメータ
   gmm:
-    covariance_type: "full"  # "full", "tied", "diag", "spherical"
+    mode: "class_conditional"  # "class_conditional" (教師あり) / "unsupervised" (従来の教師なし)
+    input_mode: "vis_pls"      # "vis_pls" (bio_pls除外) / "vis_pls_hrv_mean_pp" / "all_pls"
+    n_components_neg: 1        # y==0 (非集中) 側 GMM コンポーネント数
+    n_components_pos: 2        # y==1 (集中) 側 GMM コンポーネント数
+    covariance_type: "diag"    # "diag" (class_conditional推奨), "full", "tied", "spherical"
+    reg_covar: 1.0e-4          # 共分散正則化項
+    prior_mode: "balanced"     # "balanced" (π0=π1=0.5) / "empirical" (Trainクラス比率)
+    logit_clip: 50.0           # 対数オッズのクリップ上限/下限
     random_state: 42
     max_iter: 100
     n_init: 5
@@ -141,6 +148,31 @@ downstream_task:
   save_plots: true
   save_models: true
 
+  # 時系列平滑化（移動平均・EMA）後処理設定（被験者境界分離 + 因果的過去ウィンドウのみ参照）
+  temporal_smoothing:
+    enabled: true           # true で有効化 / false で平滑化なし
+    target: "both"          # "base_model", "meta_model", "both"
+    method: "ema"           # "sma" (単純移動平均), "ema" (指数移動平均)
+    window: 3               # sma のウィンドウ数 W (例: 2, 3, 4)
+    alpha: 0.5              # ema の平滑化係数 α (例: 0.5, 0.3)
+
+  # 本番構成（パターン⑦-A: y_soft_vital + 因果EMA both alpha=0.5 + LogReg 2変数/4変数）設定
+  production_p7a:
+    data_dir: "hr_only/data/windowed/15s"
+    output_dir: "models/15s/production_p7a"
+    visual_base_model: "random_forest"
+    vital_base_model: "xgboost"
+    vital_target: "y_soft_vital"
+    vital_early_stopping: false
+    vital_xgboost_params:
+      max_depth: 2
+      n_estimators: 50
+      reg_lambda: 5.0
+    meta_model: "logistic_regression"
+    meta_variants:
+      - "2feat"
+      - "4feat"
+
   # ----------------------------------------------------------------------------
   # Step 7-0: 学習前 閾値決定 (Pre-Learning Threshold Decision) 設定
   # ----------------------------------------------------------------------------
@@ -168,6 +200,16 @@ downstream_task:
     modalities:
       - "visual"
       - "vital"
+
+    # Vital ベースモデル厳選特徴量 (bio_pls_1..3 & bpm_diff_std を除外し、Z標準化値 + 絶対乖離度 |z| の計7次元)
+    vital_selected_features:
+      - "hrv_mean_pp"
+      - "hrv_sdnn"
+      - "hrv_rmssd"
+      - "bpm_base_mean"
+      - "hrv_mean_pp_abs"
+      - "hrv_sdnn_abs"
+      - "hrv_rmssd_abs"
 
     # 学習対象のベース回帰モデル一覧 (全て回帰 + Early Stopping 適用)
     models:
@@ -250,10 +292,11 @@ downstream_task:
   # ----------------------------------------------------------------------------
   meta_model:
     # ★ Visual / Vital それぞれで採用するベースモデルをここで指定 ★
-    # 指定可能: "random_forest", "xgboost", "lightgbm", "catboost", "adaboost"
+    # "auto" を指定すると base_model/report.md (最高 ROC-AUC) のモデルを自動採用します
+    # 個別指定も可能: "random_forest", "xgboost", "lightgbm", "catboost", "adaboost"
     selected_base_models:
-      visual: "lightgbm"
-      vital: "lightgbm"
+      visual: "auto"
+      vital: "auto"
 
     # 作成・評価するメタモデル一覧
     models:

@@ -325,3 +325,62 @@ def build_summary_row(model_name: str, eval_res: Dict, extra_fields: Dict | None
         "f1_macro_std": st["f1_macro"][1],
     })
     return row
+
+
+def evaluate_oof_by_subject(
+    y_pred: np.ndarray,
+    meta_df: pd.DataFrame,
+    oof_thresholds: np.ndarray,
+) -> Dict:
+    """
+    被験者単位 (LeaveOneGroupOut) で OOF 予測配列と Fold 別閾値を評価し、サマリー辞書を返します。
+    """
+    from sklearn.model_selection import LeaveOneGroupOut
+
+    subject_col = "username" if "username" in meta_df.columns else "subject_id"
+    label_col = "label" if "label" in meta_df.columns else "label_mean"
+    subjects = meta_df[subject_col].astype(str).values
+    labels = meta_df[label_col].values.astype(float)
+
+    logo = LeaveOneGroupOut()
+    fold_records = []
+    for fold, (_, test_idx) in enumerate(logo.split(y_pred, labels, groups=subjects), 1):
+        fold_records.append(
+            compute_fold_metrics(
+                fold=fold,
+                test_user=str(subjects[test_idx[0]]),
+                y_true=labels[test_idx],
+                y_pred=y_pred[test_idx],
+                threshold=float(oof_thresholds[test_idx[0]]),
+            )
+        )
+    return compute_oof_and_fold_summary(
+        y_true_all=labels,
+        y_pred_all=y_pred,
+        fold_records=fold_records,
+        threshold=oof_thresholds,
+    )
+
+
+def extract_production_metrics_summary(res: Dict) -> Dict[str, float]:
+    """
+    `compute_oof_and_fold_summary` の出力辞書から Production マニフェスト用の主要指標辞書を抽出します。
+    """
+    st = res.get("stats_dict", {})
+    roc_pair = st.get("roc_auc", (float("nan"), float("nan")))
+    pr_pair = st.get("pr_auc", (float("nan"), float("nan")))
+    bacc_pair = st.get("balanced_acc", (float("nan"), float("nan")))
+    return {
+        "roc_auc_oof": float(res["roc_auc"]),
+        "roc_auc_mean": float(roc_pair[0]),
+        "roc_auc_std": float(roc_pair[1]),
+        "pr_auc_oof": float(res["pr_auc"]),
+        "pr_auc_mean": float(pr_pair[0]),
+        "pr_auc_std": float(pr_pair[1]),
+        "pearson_r": float(res["pearson_r"]),
+        "balanced_acc": float(res["balanced_acc"]),
+        "balanced_acc_mean": float(bacc_pair[0]),
+        "balanced_acc_std": float(bacc_pair[1]),
+        "f1_macro": float(res["f1_macro"]),
+        "mae": float(res["mae"]),
+    }
