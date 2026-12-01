@@ -14,6 +14,16 @@ import numpy as np
 import pandas as pd
 
 
+VITAL_7D_FEATURES: List[str] = [
+    "hrv_mean_pp",
+    "hrv_sdnn",
+    "hrv_rmssd",
+    "bpm_base_mean",
+    "hrv_mean_pp_abs",
+    "hrv_sdnn_abs",
+    "hrv_rmssd_abs",
+]
+
 VITAL_KEYWORDS = (
     "bpm",
     "bvp",
@@ -454,3 +464,88 @@ def load_explicit_features(
         log.warning(f"明示的特徴量の取得をスキップします: {e}")
 
     return None, []
+
+
+def load_production_p7a_dataset(
+    hr_dir: Path,
+    learning_root: Path,
+    window_size: str,
+    log,
+) -> Tuple[np.ndarray, np.ndarray, pd.DataFrame, Optional[np.ndarray], List[str]]:
+    """
+    Production P7-A 用の hr_only データセットと明示的特徴量を一時キャッシュ経由で読み込みます。
+    """
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="p7a_hrv_cache_") as tmp_cache:
+        emb_vis, emb_bio, meta_df = load_embeddings_and_meta(
+            data_dir=hr_dir,
+            input_data_dir=hr_dir,
+            learning_root=learning_root,
+            window_size=window_size,
+            log=log,
+        )
+        explicit_feats, explicit_names = load_explicit_features(
+            meta_df=meta_df,
+            input_data_dir=hr_dir,
+            data_dir=Path(tmp_cache),
+            window_size=window_size,
+            log=log,
+        )
+    return emb_vis, emb_bio, meta_df, explicit_feats, explicit_names
+
+
+def assemble_visual_and_vital_features(
+    pls_model,
+    emb_vis: np.ndarray,
+    emb_bio: np.ndarray,
+    explicit_feats: np.ndarray,
+    explicit_names: List[str],
+    subjects: Sequence,
+    vital_feature_names: Optional[List[str]] = None,
+    apply_subject_norm: bool = True,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """
+    被験者別Zスコア標準化 → 教師あり PLS → Visual (19d) / Vital (7d) 特徴量行列を構築します。
+    """
+    if vital_feature_names is None:
+        vital_feature_names = list(VITAL_7D_FEATURES)
+
+    if apply_subject_norm:
+        vis_in = standardize_subject_wise(emb_vis, subjects)
+        bio_in = standardize_subject_wise(emb_bio, subjects)
+        stat_norm = standardize_subject_wise(explicit_feats, subjects)
+    else:
+        vis_in = np.asarray(emb_vis, dtype=np.float32)
+        bio_in = np.asarray(emb_bio, dtype=np.float32)
+        stat_norm = np.asarray(explicit_feats, dtype=np.float32)
+
+    z_pls = pls_model.transform(vis_in, bio_in)
+    vis_pls = z_pls[:, : pls_model.n_vis].astype(np.float32)
+
+    vis_indices, _ = split_modality_feature_indices(
+        n_vis_pls=pls_model.n_vis,
+        n_bio_pls=pls_model.n_bio,
+        explicit_names=explicit_names,
+        n_explicit=stat_norm.shape[1],
+    )
+    X_full = np.concatenate([z_pls, stat_norm], axis=1)
+    X_visual = X_full[:, vis_indices].astype(np.float32)
+
+    abs_base_cols = {
+        "hrv_mean_pp_abs": "hrv_mean_pp",
+        "hrv_sdnn_abs": "hrv_sdnn",
+        "hrv_rmssd_abs": "hrv_rmssd",
+    }
+    vital_cols = []
+    for fname in vital_feature_names:
+        if fname in abs_base_cols:
+            src_idx = explicit_names.index(abs_base_cols[fname])
+            vital_cols.append(np.abs(stat_norm[:, src_idx]).astype(np.float32))
+        elif fname in explicit_names:
+            src_idx = explicit_names.index(fname)
+            vital_cols.append(stat_norm[:, src_idx].astype(np.float32))
+        else:
+            raise KeyError(f"Vital feature '{fname}' not found in explicit_names.")
+    X_vital = np.column_stack(vital_cols).astype(np.float32)
+    return vis_pls, X_visual, X_vital

@@ -150,27 +150,37 @@ learning/
 │   ├── explicit_stats.py         # 時系列 8ch からの 20次元統計量算出ロジック
 │   └── constants.py              # 特徴量列名・定数定義
 │
-└── downstream_task/              # Step 7: 下流タスク (Base Model ➔ Meta Model 2段階構成)
+└── downstream_task/              # Step 7: 下流タスク (Threshold Decision ➔ Base Model ➔ Meta Model & Production P7-A)
     ├── __init__.py               # パッケージ初期化・公開API
-    ├── pipeline.py               # 2段階統合パイプライン (DownstreamTaskPipeline)
-    ├── main.py                   # コマンドライン CLI エントリーポイント
+    ├── pipeline.py               # 統合パイプライン (DownstreamTaskPipeline: LOSO-CV & Production P7-A 構築/推論)
+    ├── main.py                   # コマンドライン CLI エントリーポイント (--stage all / base / meta / production_p7a)
     ├── pls.py                    # DualStream PLS (生体3d + 視覚3d = 6d)
-    ├── data_loader.py            # 特徴量ロード・被験者標準化・モダリティ分離処理
+    ├── data_loader.py            # 特徴量ロード・被験者標準化・モダリティ分離・P7-A 特徴量構築処理
     ├── metrics.py                # 共通評価指標算出 (ROC-AUC, PR-AUC, Pearson r, MAE, RMSE 等)
     ├── reporter.py               # 共通可視化・レポート生成ユーティリティ
+    ├── temporal_smoothing.py     # 因果的時系列平滑化 (SMA / EMA: 被験者・セッション境界分離)
+    ├── threshold_decision/       # Step 7-0: 学習前 閾値決定 (Youden's J / F1-Macro / PR-Balance)
+    │   ├── main.py               # 閾値決定単体 CLI
+    │   ├── pipeline.py           # ThresholdDecisionPipeline
+    │   ├── runner.py             # Fold別最適閾値探索 & サマリー算出
+    │   ├── criteria.py           # 評価基準計算
+    │   └── reporter.py           # 閾値決定レポート & グラフ出力
     ├── base_model/               # Step 7-1: モダリティ別ベースモデル (Visual / Vital)
     │   ├── main.py               # ベースモデル単体 CLI
     │   ├── pipeline.py           # BaseModelPipeline
-    │   ├── runner.py             # LOSO-CV 実行 & モデル保存
+    │   ├── runner.py             # LOSO-CV 実行 & Production P7-A Base/GMM 学習・保存
     │   ├── reporter.py           # Base Model report.md 出力
     │   └── models/               # RF, XGBoost, LightGBM, CatBoost, AdaBoost (Early Stopping 対応)
     └── meta_model/               # Step 7-2: メタモデル (Visual + Vital 予測値統合)
         ├── main.py               # メタモデル単体 CLI
         ├── pipeline.py           # MetaModelPipeline
-        ├── runner.py             # メタモデル LOSO-CV 実行 & 最終推論結果保存
+        ├── runner.py             # メタモデル LOSO-CV 実行 & Production P7-A 2feat/4feat 学習・保存
         ├── reporter.py           # Meta Model report.md 出力
         └── models/               # LogisticRegression, Ridge, Lasso, ElasticNet
 ```
+
+> [!NOTE]
+> 本番モデル（`production_p7a`）の内部特徴量重要度・メタモデル寄与度・GMM 判別寄与度の解析・可視化機能は [`evaluation/importance/`](../evaluation/importance/) に分離・モジュール化されています（`extractor.py`, `plotter.py`, `reporter.py`, `main.py`）。
 
 ---
 
@@ -219,6 +229,20 @@ uv run python learning/downstream_task/meta_model/main.py -w 10s
 uv run python learning/downstream_task/main.py --stage all -w 10s
 ```
 
+### 3. 本番モデル (`production_p7a`) の構築・スモークテスト & 重要度解析
+
+```bash
+# 本番モデル一式 (Visual RF + Vital XGB + LogReg 2feat/4feat + 因果EMA alpha=0.5) の構築 & 検証
+uv run python learning/downstream_task/main.py --stage production_p7a -w 15s
+# (または: uv run python learning/main.py --stage production_p7a -w 15s)
+
+# 学習をスキップし、保存済みアーティファクトからの推論スモークテストのみ実行する場合
+uv run python learning/downstream_task/main.py --stage production_p7a --skip-train -w 15s
+
+# 本番モデル内蔵重要度・メタモデル寄与度・GMM 判別寄与度レポート & PNG の生成
+uv run python evaluation/importance/main.py --model-dir learning/models/15s/production_p7a
+```
+
 ---
 
 ## 出力成果物一覧 (Outputs)
@@ -227,6 +251,9 @@ uv run python learning/downstream_task/main.py --stage all -w 10s
 
 ```text
 models/{window_size}/
+├── threshold_decision/                     # Step 7-0: 学習前 最適閾値決定成果物
+│   ├── report.md                           # 閾値決定総合レポート
+│   └── fold_optimal_thresholds.csv         # Fold 別最適閾値一覧
 ├── base_model/                             # Step 7-1: Visual / Vital ベースモデル成果物
 │   ├── report.md                           # Visual & Vital 全モデル総合比較レポート
 │   ├── base_models_comparison.csv          # 全モダリティ×全モデル評価指標一覧
@@ -241,11 +268,21 @@ models/{window_size}/
 │       ├── {model}_model.joblib            # 保存済み学習モデル (RF, XGB, LGBM, CB, AdaBoost)
 │       ├── loso_vital_{model}_report.md    # 個別モデル詳細レポート
 │       └── loso_vital_{model}_oof_predictions.csv
-└── meta_model/                             # Step 7-2: メタモデル & 最終推論成果物
-    ├── report.md                           # メタモデル4種 (Logistic, Ridge, Lasso, ElasticNet) 総合レポート
-    ├── final_inference_predictions.csv     # 最終推論結果 CSV
-    ├── meta_models_comparison.csv          # メタモデル比較サマリー CSV
-    ├── meta_models_comparison.png          # メタモデル比較プロット
-    ├── {meta_model}_model.joblib           # 保存済みメタモデル
-    └── loso_meta_{meta_model}_report.md    # 各メタモデル詳細レポート
+├── meta_model/                             # Step 7-2: メタモデル & 最終推論成果物
+│   ├── report.md                           # メタモデル4種 (Logistic, Ridge, Lasso, ElasticNet) 総合レポート
+│   ├── final_inference_predictions.csv     # 最終推論結果 CSV
+│   ├── meta_models_comparison.csv          # メタモデル比較サマリー CSV
+│   ├── meta_models_comparison.png          # メタモデル比較プロット
+│   ├── {meta_model}_model.joblib           # 保存済みメタモデル
+│   └── loso_meta_{meta_model}_report.md    # 各メタモデル詳細レポート
+└── production_p7a/                         # 本番推論用固定モデル一式 (15s) & 解析出力
+    ├── pls_model.joblib                    # 教師あり DualStream PLS モデル
+    ├── gmm_visual.joblib / gmm_vital.joblib# クラス条件付き GMM
+    ├── base_visual_rf.joblib               # Visual ベースモデル (RandomForest 19d)
+    ├── base_vital_xgb.joblib               # Vital ベースモデル (XGBoost 7d)
+    ├── meta_logreg_2feat.joblib            # メタモデル (2変数版)
+    ├── meta_logreg_4feat.joblib            # メタモデル (4変数交互作用版)
+    ├── model_manifest.json                 # メタ情報・閾値・重み・LOSO指標マニフェスト
+    ├── model_importance_report.md          # 内蔵重要度・GMM 判別寄与度解析レポート (evaluation/importance 出力)
+    └── importance_*.png                    # Visual / Vital / GMM 重要度可視化プロット
 ```

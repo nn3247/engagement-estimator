@@ -14,7 +14,14 @@ from .models import (
     normalize_meta_model_name,
     create_meta_model,
 )
-from .runner import run_single_meta_model_loso
+from .runner import (
+    META_2FEAT_NAMES,
+    META_4FEAT_NAMES,
+    build_meta_interaction_features,
+    run_production_p7a_meta_loso,
+    run_single_meta_model_loso,
+    train_and_save_production_p7a_meta,
+)
 from .pipeline import MetaModelPipeline
 from .reporter import save_meta_model_comparison_report
 
@@ -28,7 +35,12 @@ __all__ = [
     "META_MODEL_REGISTRY",
     "normalize_meta_model_name",
     "create_meta_model",
+    "META_2FEAT_NAMES",
+    "META_4FEAT_NAMES",
+    "build_meta_interaction_features",
     "run_single_meta_model_loso",
+    "run_production_p7a_meta_loso",
+    "train_and_save_production_p7a_meta",
     "MetaModelPipeline",
     "save_meta_model_comparison_report",
 ]

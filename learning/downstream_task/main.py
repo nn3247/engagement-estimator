@@ -57,9 +57,15 @@ def main():
             "base_model", "base",
             "meta_model", "meta",
             "downstream_task", "downstream", "loso_cv", "loso",
+            "production_p7a", "p7a",
         ],
         default=["all"],
-        help="実行ステージ: threshold_decision (学習前閾値決定) / base_model / meta_model / all"
+        help="実行ステージ: threshold_decision / base_model / meta_model / production_p7a / all"
+    )
+    parser.add_argument(
+        "--skip-train",
+        action="store_true",
+        help="production_p7a ステージ実行時に学習をスキップしてスモークテストのみ実行"
     )
     parser.add_argument(
         "--window-size",
@@ -165,6 +171,7 @@ def main():
         target_windows = [default_ws]
 
     stages_set = {s.lower() for s in args.stage}
+    has_p7a = any(s in stages_set for s in ("production_p7a", "p7a"))
     run_th = any(
         s in stages_set
         for s in (
@@ -186,7 +193,7 @@ def main():
     log.info("=" * 75)
     log.info(" 🚀 [Downstream Task] LOSO-CV 学習前閾値決定 (Youden's J) + 2段階学習・推論パイプライン開始")
     log.info(f" ⏱️ 対象ウィンドウサイズ : {target_windows}")
-    log.info(f" 🎯 実行ステージ         : ThresholdDecision={run_th}, Base={run_base}, Meta={run_meta}")
+    log.info(f" 🎯 実行ステージ         : ThresholdDecision={run_th}, Base={run_base}, Meta={run_meta}, ProductionP7A={has_p7a}")
     log.info("=" * 75)
 
     total_start_time = time.time()
@@ -206,6 +213,9 @@ def main():
             )["stopping_rounds"] = args.early_stopping
 
         pipeline = DownstreamTaskPipeline(cfg)
+        if has_p7a:
+            pipeline.run_production_p7a(skip_train=args.skip_train)
+            continue
         th_res = None
         if run_th:
             th_res = pipeline.run_threshold_decision(

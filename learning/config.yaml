@@ -15,7 +15,7 @@ paths:
 
 dataset:
   # ウィンドウサイズ（5s, 10s, 15s など）
-  window_size: "10s"
+  window_size: "15s"
   # GroupShuffleSplit によるデータ分割設定
   group_col: "username"
   test_size: 0.15
@@ -147,6 +147,31 @@ downstream_task:
   # 出力・可視化・モデル保存設定
   save_plots: true
   save_models: true
+
+  # 時系列平滑化（移動平均・EMA）後処理設定（被験者境界分離 + 因果的過去ウィンドウのみ参照）
+  temporal_smoothing:
+    enabled: true           # true で有効化 / false で平滑化なし
+    target: "both"          # "base_model", "meta_model", "both"
+    method: "ema"           # "sma" (単純移動平均), "ema" (指数移動平均)
+    window: 3               # sma のウィンドウ数 W (例: 2, 3, 4)
+    alpha: 0.5              # ema の平滑化係数 α (例: 0.5, 0.3)
+
+  # 本番構成（パターン⑦-A: y_soft_vital + 因果EMA both alpha=0.5 + LogReg 2変数/4変数）設定
+  production_p7a:
+    data_dir: "hr_only/data/windowed/15s"
+    output_dir: "models/15s/production_p7a"
+    visual_base_model: "random_forest"
+    vital_base_model: "xgboost"
+    vital_target: "y_soft_vital"
+    vital_early_stopping: false
+    vital_xgboost_params:
+      max_depth: 2
+      n_estimators: 50
+      reg_lambda: 5.0
+    meta_model: "logistic_regression"
+    meta_variants:
+      - "2feat"
+      - "4feat"
 
   # ----------------------------------------------------------------------------
   # Step 7-0: 学習前 閾値決定 (Pre-Learning Threshold Decision) 設定

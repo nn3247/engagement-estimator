@@ -21,8 +21,14 @@ try:
         split_modality_feature_indices,
         standardize_subject_wise,
     )
-    from ..metrics import compute_fold_metrics, compute_oof_and_fold_summary
+    from ..metrics import (
+        compute_fold_metrics,
+        compute_oof_and_fold_summary,
+        evaluate_oof_by_subject,
+        extract_production_metrics_summary,
+    )
     from ..pls import DualStreamPLS
+    from ..temporal_smoothing import apply_causal_temporal_smoothing, resolve_temporal_smoothing_config
     from ..threshold_decision.criteria import find_optimal_threshold, normalize_criterion_name
     from .models import create_base_model, normalize_base_model_name
     from .reporter import generate_visualizations, save_markdown_report
@@ -33,8 +39,14 @@ except (ImportError, ValueError):
         split_modality_feature_indices,
         standardize_subject_wise,
     )
-    from downstream_task.metrics import compute_fold_metrics, compute_oof_and_fold_summary
+    from downstream_task.metrics import (
+        compute_fold_metrics,
+        compute_oof_and_fold_summary,
+        evaluate_oof_by_subject,
+        extract_production_metrics_summary,
+    )
     from downstream_task.pls import DualStreamPLS
+    from downstream_task.temporal_smoothing import apply_causal_temporal_smoothing, resolve_temporal_smoothing_config
     from downstream_task.threshold_decision.criteria import find_optimal_threshold, normalize_criterion_name
     from downstream_task.base_model.models import create_base_model, normalize_base_model_name
     from downstream_task.base_model.reporter import generate_visualizations, save_markdown_report
@@ -429,6 +441,17 @@ def run_single_base_model_loso(
     es_cfg = bm_cfg.get("early_stopping", {})
     th_cfg = dt_cfg.get("threshold_decision", {})
     th_criterion = normalize_criterion_name(th_cfg.get("default_criterion", "youden_j"))
+    ts_cfg = resolve_temporal_smoothing_config(cfg, stage="base_model")
+    ts_tag = (
+        f"{ts_cfg['method']}(w={ts_cfg['window']},a={ts_cfg['alpha']})"
+        if ts_cfg["active_for_stage"]
+        else "none"
+    )
+    ts_desc = (
+        f"{ts_cfg['method']}(window={ts_cfg['window']}, alpha={ts_cfg['alpha']})"
+        if ts_cfg["active_for_stage"]
+        else "off"
+    )
 
     seed = int(loso_cfg.get("random_state", dt_cfg.get("random_state", 42)))
     save_plots = bool(dt_cfg.get("save_plots", True))
@@ -455,7 +478,8 @@ def run_single_base_model_loso(
     log.info(
         f"▶ [Base Model: {modality.upper()} / {canonical_name.upper()}] "
         f"LOSO-CV 開始 (Folds={n_folds}, Features={len(feature_names)}d, "
-        f"EarlyStopping={stop_rounds}, Threshold={th_criterion})"
+        f"EarlyStopping={stop_rounds}, Threshold={th_criterion}, "
+        f"TemporalSmoothing={ts_desc})"
     )
     start_time = time.time()
 
@@ -494,6 +518,14 @@ def run_single_base_model_loso(
         )
 
         y_pred_test = reg.predict(X_te).astype(np.float32)
+        if ts_cfg["active_for_stage"]:
+            y_pred_test = apply_causal_temporal_smoothing(
+                y_pred_test,
+                meta_df=meta_df.iloc[f_data.test_idx],
+                method=ts_cfg["method"],
+                window=ts_cfg["window"],
+                alpha=ts_cfg["alpha"],
+            ).astype(np.float32)
         oof_preds[f_data.test_idx] = y_pred_test
         oof_thresholds[f_data.test_idx] = th_k
 
@@ -561,6 +593,7 @@ def run_single_base_model_loso(
     oof_df[f"y_pred_{modality}_oof"] = oof_preds
     oof_df["y_pred_oof"] = oof_preds
     oof_df["y_pred_binary"] = (oof_preds >= oof_thresholds).astype(int)
+    oof_df["temporal_smoothing"] = ts_tag
     oof_csv = modality_output_dir / f"loso_{tag}_oof_predictions.csv"
     oof_df.to_csv(oof_csv, index=False)
 
@@ -591,6 +624,7 @@ def run_single_base_model_loso(
             "avg_best_iteration": avg_best_iter,
             "best_iterations_per_fold": best_iterations,
             "threshold_criterion": th_criterion,
+            "temporal_smoothing": ts_cfg,
             "mean_optimal_threshold": eval_res["optimal_threshold_mean"],
             "std_optimal_threshold": eval_res["optimal_threshold_std"],
             "fold_models": [
@@ -676,3 +710,267 @@ def run_single_base_model_loso(
         "report_path": str(report_path),
     })
     return eval_res
+
+
+def run_production_p7a_base_loso(
+    folds: List[LOSOFoldData],
+    vis_feat_names: List[str],
+    vit_feat_names: List[str],
+    meta_df: pd.DataFrame,
+    oof_thresholds: np.ndarray,
+    cfg_loso: dict,
+    cfg_vit: dict,
+    seed: int,
+    imbalance_penalty: float,
+    ema_method: str,
+    ema_alpha: float,
+) -> Dict:
+    """
+    Production P7-A 用のリークフリー LOSO-CV ベースモデル検証を実行します。
+    - Visual Base: RandomForest (Early Stopping 有効)
+    - Vital Base : XGBoost (独立 ClassConditionalGMM y_soft_vital, Early Stopping 無効)
+    """
+    import copy
+
+    n_samples = len(meta_df)
+    label_col = "label" if "label" in meta_df.columns else "label_mean"
+    labels = meta_df[label_col].values.astype(float)
+
+    es_cfg = cfg_loso.get("downstream_task", {}).get("base_model", {}).get("early_stopping", {})
+    stop_rounds = int(es_cfg.get("stopping_rounds", 30)) if bool(es_cfg.get("enabled", True)) else 0
+
+    oof_vis_raw = np.full(n_samples, np.nan, dtype=np.float32)
+    vis_best_iters: List[int] = []
+    for f in folds:
+        tr_m, val_m = f.inner_tr_mask, f.inner_val_mask
+        reg_v = create_base_model(
+            model_name="random_forest",
+            modality="visual",
+            cfg=cfg_loso,
+            random_state=seed,
+            early_stopping_rounds=stop_rounds,
+        )
+        reg_v.fit(
+            X_train=f.X_train_visual[tr_m],
+            y_train=f.y_soft_train[tr_m],
+            sample_weight=f.sample_weights_train[tr_m],
+            X_val=f.X_train_visual[val_m],
+            y_val=f.y_soft_train[val_m],
+            sample_weight_val=f.sample_weights_train[val_m],
+            early_stopping_rounds=stop_rounds,
+            feature_names=vis_feat_names,
+        )
+        oof_vis_raw[f.test_idx] = reg_v.predict(f.X_test_visual).astype(np.float32)
+        vis_best_iters.append(int(reg_v.best_iteration_ or 60))
+
+    oof_vit_raw = np.full(n_samples, np.nan, dtype=np.float32)
+    for f in folds:
+        X_v_tr = np.nan_to_num(f.X_train_vital, nan=0.0).astype(np.float64)
+        cc_v = ClassConditionalGMM(
+            n_components_neg=1,
+            n_components_pos=2,
+            covariance_type="diag",
+            reg_covar=1e-4,
+            prior_mode="balanced",
+            logit_clip=50.0,
+            random_state=seed,
+        ).fit(X_v_tr, labels[f.train_idx])
+        probs_v = cc_v.predict_proba(X_v_tr)
+        y_v_tr = probs_v[:, 1].astype(np.float32)
+        w_v_tr = (
+            np.max(probs_v, axis=1) * (y_v_tr * 1.0 + (1.0 - y_v_tr) * imbalance_penalty)
+        ).astype(np.float32)
+
+        reg_b = create_base_model(
+            model_name="xgboost",
+            modality="vital",
+            cfg=copy.deepcopy(cfg_vit),
+            random_state=seed,
+            early_stopping_rounds=0,
+        )
+        reg_b.fit(
+            X_train=f.X_train_vital,
+            y_train=y_v_tr,
+            sample_weight=w_v_tr,
+            early_stopping_rounds=0,
+            feature_names=vit_feat_names,
+        )
+        oof_vit_raw[f.test_idx] = reg_b.predict(f.X_test_vital).astype(np.float32)
+
+    assert np.all(np.isfinite(oof_vis_raw)) and np.all(np.isfinite(oof_vit_raw))
+
+    oof_vis_ema = apply_causal_temporal_smoothing(
+        oof_vis_raw, meta_df=meta_df, method=ema_method, window=3, alpha=ema_alpha
+    ).astype(np.float32)
+    oof_vit_ema = apply_causal_temporal_smoothing(
+        oof_vit_raw, meta_df=meta_df, method=ema_method, window=3, alpha=ema_alpha
+    ).astype(np.float32)
+
+    base_loso_metrics = {
+        "visual_raw": extract_production_metrics_summary(
+            evaluate_oof_by_subject(oof_vis_raw, meta_df, oof_thresholds)
+        ),
+        "visual_ema": extract_production_metrics_summary(
+            evaluate_oof_by_subject(oof_vis_ema, meta_df, oof_thresholds)
+        ),
+        "vital_raw": extract_production_metrics_summary(
+            evaluate_oof_by_subject(oof_vit_raw, meta_df, oof_thresholds)
+        ),
+        "vital_ema": extract_production_metrics_summary(
+            evaluate_oof_by_subject(oof_vit_ema, meta_df, oof_thresholds)
+        ),
+    }
+
+    return {
+        "oof_vis_raw": oof_vis_raw,
+        "oof_vit_raw": oof_vit_raw,
+        "oof_vis_ema": oof_vis_ema,
+        "oof_vit_ema": oof_vit_ema,
+        "vis_best_iters": vis_best_iters,
+        "base_loso_metrics": base_loso_metrics,
+    }
+
+
+def train_and_save_production_p7a_base(
+    output_dir: Path,
+    vis_pls_all: np.ndarray,
+    X_vis_all: np.ndarray,
+    X_vit_all: np.ndarray,
+    vis_feat_names: List[str],
+    vit_feat_names: List[str],
+    labels: np.ndarray,
+    vis_best_iters: List[int],
+    base_loso_metrics: Dict,
+    cfg_loso: dict,
+    cfg_vit: dict,
+    window_size: str,
+    seed: int,
+    imbalance_penalty: float,
+    vital_xgb_overrides: dict,
+) -> Dict:
+    """
+    Production P7-A 用の全データ学習済み Visual / Vital ClassConditionalGMM および
+    Base Model (base_visual_rf.joblib, base_vital_xgb.joblib) を学習・保存します。
+    """
+    import copy
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    # Visual Class-Conditional GMM
+    gmm_vis = ClassConditionalGMM(
+        n_components_neg=1,
+        n_components_pos=2,
+        covariance_type="diag",
+        reg_covar=1e-4,
+        prior_mode="balanced",
+        logit_clip=50.0,
+        random_state=seed,
+    ).fit(vis_pls_all, labels)
+    p_gmm_vis = gmm_vis.predict_proba(vis_pls_all)
+    y_soft_vis_all = p_gmm_vis[:, 1].astype(np.float32)
+    w_vis_all = (
+        np.max(p_gmm_vis, axis=1) * (y_soft_vis_all * 1.0 + (1.0 - y_soft_vis_all) * imbalance_penalty)
+    ).astype(np.float32)
+    gmm_vis_path = output_dir / "gmm_visual.joblib"
+    joblib.dump(
+        {
+            "gmm": gmm_vis,
+            "input_features": ["vis_pls_1", "vis_pls_2", "vis_pls_3"],
+            "prior_mode": "balanced",
+        },
+        gmm_vis_path,
+    )
+
+    # Vital Class-Conditional GMM (independent target y_soft_vital)
+    X_vit_clean = np.nan_to_num(X_vit_all, nan=0.0).astype(np.float64)
+    gmm_vit = ClassConditionalGMM(
+        n_components_neg=1,
+        n_components_pos=2,
+        covariance_type="diag",
+        reg_covar=1e-4,
+        prior_mode="balanced",
+        logit_clip=50.0,
+        random_state=seed,
+    ).fit(X_vit_clean, labels)
+    p_gmm_vit = gmm_vit.predict_proba(X_vit_clean)
+    y_soft_vit_all = p_gmm_vit[:, 1].astype(np.float32)
+    w_vit_all = (
+        np.max(p_gmm_vit, axis=1) * (y_soft_vit_all * 1.0 + (1.0 - y_soft_vit_all) * imbalance_penalty)
+    ).astype(np.float32)
+    gmm_vit_path = output_dir / "gmm_vital.joblib"
+    joblib.dump(
+        {
+            "gmm": gmm_vit,
+            "input_features": vit_feat_names,
+            "prior_mode": "balanced",
+        },
+        gmm_vit_path,
+    )
+
+    # Visual Base Model (RandomForest; n_estimators matched to LOSO avg_best_iter)
+    avg_vis_trees = max(50, int(round(float(np.mean(vis_best_iters)))))
+    cfg_rf_prod = copy.deepcopy(cfg_loso)
+    cfg_rf_prod["downstream_task"]["base_model"]["early_stopping"]["enabled"] = False
+    cfg_rf_prod["downstream_task"]["base_model"]["random_forest_params"]["n_estimators"] = avg_vis_trees
+    base_vis_rf = create_base_model(
+        model_name="random_forest",
+        modality="visual",
+        cfg=cfg_rf_prod,
+        random_state=seed,
+        early_stopping_rounds=0,
+    )
+    base_vis_rf.fit(
+        X_train=X_vis_all,
+        y_train=y_soft_vis_all,
+        sample_weight=w_vis_all,
+        early_stopping_rounds=0,
+        feature_names=vis_feat_names,
+    )
+    base_vis_path = output_dir / "base_visual_rf.joblib"
+    base_vis_rf.save(
+        base_vis_path,
+        extra_metadata={
+            "production_pattern": "P7-A",
+            "window_size": window_size,
+            "target": "y_soft_vis",
+            "loso_avg_best_iteration": float(np.mean(vis_best_iters)),
+            "production_n_estimators": avg_vis_trees,
+            "loso_metrics": base_loso_metrics["visual_ema"],
+        },
+    )
+
+    # Vital Base Model (XGBoost fixed shallow trees, ES disabled, target=y_soft_vital)
+    base_vit_xgb = create_base_model(
+        model_name="xgboost",
+        modality="vital",
+        cfg=copy.deepcopy(cfg_vit),
+        random_state=seed,
+        early_stopping_rounds=0,
+    )
+    base_vit_xgb.fit(
+        X_train=X_vit_all,
+        y_train=y_soft_vit_all,
+        sample_weight=w_vit_all,
+        early_stopping_rounds=0,
+        feature_names=vit_feat_names,
+    )
+    base_vit_path = output_dir / "base_vital_xgb.joblib"
+    base_vit_xgb.save(
+        base_vit_path,
+        extra_metadata={
+            "production_pattern": "P7-A",
+            "window_size": window_size,
+            "target": "y_soft_vital",
+            "early_stopping_enabled": False,
+            "xgboost_overrides": vital_xgb_overrides,
+            "loso_metrics": base_loso_metrics["vital_ema"],
+        },
+    )
+
+    return {
+        "gmm_visual_path": gmm_vis_path,
+        "gmm_vital_path": gmm_vit_path,
+        "base_visual_path": base_vis_path,
+        "base_vital_path": base_vit_path,
+        "avg_vis_trees": avg_vis_trees,
+    }
