@@ -16,7 +16,11 @@ from .criteria import (
     find_optimal_threshold,
     find_all_criteria_thresholds,
 )
-from .runner import run_loso_threshold_tuning, run_prelearning_fold_threshold_tuning
+from .runner import (
+    run_loso_threshold_tuning,
+    run_prelearning_fold_threshold_tuning,
+    summarize_fold_thresholds,
+)
 from .reporter import (
     generate_threshold_visualizations,
     save_single_threshold_report,
@@ -34,6 +38,7 @@ __all__ = [
     "find_all_criteria_thresholds",
     "run_loso_threshold_tuning",
     "run_prelearning_fold_threshold_tuning",
+    "summarize_fold_thresholds",
     "generate_threshold_visualizations",
     "save_single_threshold_report",
     "save_threshold_decision_summary_report",

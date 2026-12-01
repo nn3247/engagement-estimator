@@ -70,9 +70,16 @@ def main():
             "loso_cv",               # LOSO-CV 完全データリークフリー回帰学習
             "loso_regression",       # loso_cv のエイリアス
             "loso",                  # loso_cv のエイリアス
+            "production_p7a",        # 本番モデル P7-A 構築・スモークテスト
+            "p7a",                   # production_p7a のエイリアス
         ],
         default=["all"],
-        help="実行するパイプラインの工程を指定 (例: --stage all / --stage threshold_decision / --stage base_model / --stage meta_model)"
+        help="実行するパイプラインの工程を指定 (例: --stage all / --stage production_p7a / --stage base_model / --stage meta_model)"
+    )
+    parser.add_argument(
+        "--skip-train",
+        action="store_true",
+        help="production_p7a ステージ実行時に学習をスキップしてスモークテストのみ実行"
     )
 
     parser.add_argument(
@@ -278,6 +285,7 @@ def main():
             if "hybrid_feature" in stages or "fusion" in stages or "hybrid" in stages:
                 log.info("ℹ️ hybrid_feature は Step 7 (downstream_task) の内部処理に統合されました。")
 
+            has_p7a = any(s in stages for s in ["production_p7a", "p7a"])
             has_downstream_all = any(s in stages for s in [
                 "downstream_task", "downstream", "tree_models",
                 "loso_cv", "loso_regression", "loso"
@@ -286,7 +294,9 @@ def main():
             has_base = any(s in stages for s in ["base_model", "base"])
             has_meta = any(s in stages for s in ["meta_model", "meta"])
 
-            if has_downstream_all or (has_base and has_meta):
+            if has_p7a:
+                downstream_pipe.run_production_p7a(skip_train=args.skip_train)
+            elif has_downstream_all or (has_base and has_meta):
                 downstream_pipe.run_downstream_task(
                     stage="all",
                     base_models=args.base_models,

@@ -84,14 +84,19 @@ learning/data/
 *.cbm
 *.task
 *.xgb
+*.ubj
 *.lgb
+*.tflite
+*.model
 
 # モデル設定/出力（LightGBM / XGBoost等のテキスト・JSON出力）
 *model*.txt
 *model*.json
+model_manifest.json
 
 # モデル保存・成果物ディレクトリ
 learning/models/
+learning/hr_only/models/
 **/checkpoints/
 **/weights/
 **/models_output/
@@ -117,24 +122,38 @@ learning/models/
 **/figures/
 **/plots/
 eda/**/reports/
+evaluation/**/reports/
+evaluation/**/outputs/
+evaluation/**/figures/
+evaluation/**/plots/
 validation/**/result*/
 
 # 生成レポート・サマリーMarkdown
 report.md
 *_report.md
+*_summary.md
+*_analysis.md
 *_comparison.md
+*_importance*.md
+*_evaluation.md
 
 # 生成プロット・画像（機械学習・評価グラフ）
 *plots*.png
 *plot*.png
 *comparison*.png
 *curves*.png
+*curve*.png
 *metrics*.png
 *importance*.png
 *scatter*.png
 *residuals*.png
-*confusion_matrices*.png
+*confusion_matri*.png
 *actual_vs_predicted*.png
+*heatmap*.png
+*distribution*.png
+*elbow*.png
+*cluster*.png
+*separation*.png
 auth_qr.png
 make_qr.py
 

@@ -603,9 +603,28 @@ def run_loso_threshold_tuning(
     }
 
 
+def summarize_fold_thresholds(
+    folds,
+    n_samples: int,
+) -> Tuple[np.ndarray, float, float]:
+    """
+    各 LOSO Fold で決定された最適閾値をサンプル単位配列に展開し、平均と不偏標準偏差を返します。
+    """
+    oof_thresholds = np.zeros(n_samples, dtype=np.float64)
+    th_list: List[float] = []
+    for f in folds:
+        th_val = float(f.optimal_threshold)
+        oof_thresholds[f.test_idx] = th_val
+        th_list.append(th_val)
+    mean_th = float(np.mean(th_list)) if th_list else 0.5
+    std_th = float(np.std(th_list, ddof=1)) if len(th_list) > 1 else 0.0
+    return oof_thresholds, mean_th, std_th
+
+
 __all__ = [
     "SUPPORTED_THRESHOLD_CRITERIA",
     "run_prelearning_fold_threshold_tuning",
     "run_loso_threshold_tuning",
+    "summarize_fold_thresholds",
 ]
 
