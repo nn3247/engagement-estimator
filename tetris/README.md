@@ -43,22 +43,22 @@ tetris/
 ├── tsconfig.json
 ├── next.config.ts
 ├── postcss.config.mjs
+├── scripts/
+│   └── prepare-unity.mjs       # unity/ から public/unity/ へのコピー & manifest.json 自動生成
 ├── public/
-│   └── unity/                  # Unity WebGL ローダーHTML (iframe表示用)
-│       └── index.html
+│   └── unity/                  # Unity WebGL 静的配信ディレクトリ (Vercel CDN 対応)
+│       ├── index.html
+│       ├── manifest.json       # predev / prebuild で自動生成
+│       └── (ビルドファイル群)  # predev / prebuild で unity/ から自動コピー
 ├── app/
 │   ├── layout.tsx
 │   ├── page.tsx
 │   ├── globals.css
-│   ├── types.ts                # データ型定義 (data_collect 互換)
-│   ├── api/
-│   │   └── unity/
-│   │       ├── manifest/route.ts         # unity/ 配下のビルド自動検出API
-│   │       └── files/[filename]/route.ts # unity/ 配下のビルドファイル配信API (gzip/br対応)
+│   ├── types.ts                # データ型定義 (data_collect_eval 互換)
 │   ├── lib/
 │   │   ├── landmarks.ts        # ランドマーク抽出 & 平均値計算
 │   │   ├── rppg.ts             # 12点ROI rPPG RGB抽出
-│   │   └── download.ts         # JSON 自動ダウンロード
+│   │   └── download.ts         # CSV / 補助JSON 自動ダウンロード
 │   ├── hooks/
 │   │   ├── useWebcam.ts        # カメラ制御
 │   │   ├── useFaceLandmarker.ts# MediaPipe FaceLandmarker初期化

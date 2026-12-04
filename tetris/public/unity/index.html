@@ -128,7 +128,7 @@
 
     (async function initUnity() {
       try {
-        var res = await fetch("/api/unity/manifest", { cache: "no-store" });
+        var res = await fetch("/unity/manifest.json", { cache: "no-store" });
         var manifest = await res.json();
         if (!res.ok) {
           throw new Error(manifest.error || "Unityビルド情報の取得に失敗しました");
