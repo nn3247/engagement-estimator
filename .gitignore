@@ -189,8 +189,9 @@ coverage/
 .pnp*
 *.tsbuildinfo
 next-env.d.ts
-tetris/unity/
-tetris/*
+tetris/public/unity/*
+!tetris/public/unity/index.html
+!tetris/unity/*.gz
 others/*
 
 # ==============================================================================
