@@ -69,7 +69,7 @@ sequenceDiagram
 
     User->>FE: アクセス / 参加用QRコード読み取り (またはパスワード入力)
     FE->>FE: クレデンシャル検証 (Next.js API Route)
-    FE->>FE: プライバシーポリシー表示 (同意チェック) & 手順案内確認
+    FE->>FE: 利用規約・プライバシーポリシー表示 & 同意確認
     FE->>Auth: 匿名サインインリクエスト (signInAnonymously)
     Auth-->>FE: UID & Firebase IDトークン (JWT) 発行
     FE->>WS: WebSocket 接続 (wss://.../ws/infer?token=IDトークン)
@@ -126,11 +126,11 @@ sequenceDiagram
    > [!WARNING]
    > **実装上の注意事項（カメラ競合エラー）**:
    > QRコード読み取りに使用するカメラ処理（`html5-qrcode`）と、その後の推論画面で使用する MediaPipe 用カメラ取得（`getUserMedia`）が競合し、カメラ起動エラーやストリーム取得失敗が発生しやすい点に注意すること。遷移前にスキャナ停止（`scanner.stop()`）および全 `MediaStreamTrack.stop()` による完全なカメラ解放を確実に行うこと（`data_collect/app/components/QrScanner.tsx` 参照）。
-2. **プライバシーポリシー確認画面（同意取得 & 事前ウォームアップ）**:
-   - QRコード／パスワード認証の完了後、推論画面へ遷移する前に `data_collect`（`ConcentrationApp.tsx`, `api/content/route.ts`）と同様に **プライバシーポリシー（`privacy.md`）および手順案内（`introduction.md`）** を表示する（`terms.md`・`informed_consent.md` は使用せず2ファイル構成に縮小する）。
-   - 認証時に取得したクレデンシャルを `x-experiment-password` ヘッダに付与して Next.js API Route（`/api/content?file=privacy` 等）から Markdown コンテンツを取得・描画（`react-markdown`）する。
-   - **事前ウォームアップ（コールドスタート対策）**: 通常運用時（Cloud Run `min-instances=0`）のコールドスタート遅延を吸収するため、本画面を表示したタイミングでバックエンドの `GET /health` へ事前ウォームアップリクエストを送信し、ユーザーがポリシー確認・同意および5秒キャリブレーションを行う間にコンテナ起動を完了させる。
-   - ユーザーがプライバシーポリシーにチェックボックスで同意した後にのみ、推論画面（カメラ起動・WebSocket 接続）へ進める制御とする。
+2. **利用規約・プライバシーポリシー確認画面（同意取得 & サイレント事前ウォームアップ）**:
+   - QRコード／パスワード認証の完了後、推論画面へ遷移する前に `data_collect_eval` と同様に **利用規約（`terms.md`）およびプライバシーポリシー（`privacy.md`）** を縦並びレイアウトで見やすく表示する（ステップ表示やサーバー待機中バッジは非表示）。
+   - 認証時に取得したクレデンシャルを `x-experiment-password` ヘッダに付与して Next.js API Route（`/api/content?file=all` 等）から Markdown コンテンツを取得・描画（`react-markdown`）する。
+   - **事前ウォームアップ（コールドスタート対策）**: 通常運用時（Cloud Run `min-instances=0`）のコールドスタート遅延を吸収するため、本画面を表示したタイミングでバックエンドの `GET /health` へバックグラウンド（UI 非表示）で事前ウォームアップリクエストを送信し、ユーザーが規約同意および5秒キャリブレーションを行う間にコンテナ起動を完了させる。
+   - ユーザーが利用規約・プライバシーポリシーの双方にチェックボックスで同意した後にのみ、推論画面（カメラ起動ボタン待機状態）へ進める制御とする。
 3. **映像取得とMediaPipe抽出・カメラ ON/OFF 制御**:
    - Webカメラ映像を Canvas へ描画し、`TARGET_FPS = 25`（40ms間隔）でフレーム処理を行う。
    - **カメラ ON/OFF 切り替え**: UI 上の操作ボタンにより、ユーザーがいつでもカメラのオン／オフを切り替えられること。
@@ -154,13 +154,13 @@ sequenceDiagram
    - サーバーとの疎通維持のため定期的に `ping` / `pong` ハートビートを行う。
    - 一時的なネットワーク断発生時は、指数バックオフによる自動再接続を試みる。
 7. **推論結果の可視化・画面構成（[`design.md`](./design.md) 準拠）**:
-   - サーバーから返却された集中度スコア（0.0〜1.0）、推定状態（集中 / 非集中、閾値 `0.5175`）、平滑化心拍数（BPM）、視覚系前処理特徴量（EAR・眼球回転角・頭部回転角）、信号品質・警告をリアルタイムに表示する。
-   - **モニタリングダッシュボード画面（PC向け2カラム固定構成）**: 左カラム上段にカメラ画面・左カラム下段に「集中度スコア」の時系列グラフと注意事項を配置し、右カラム縦3段に「EAR」「眼球回転角・頭部回転角」「心拍数（BPM）」の時系列グラフを配置して直近 **120秒分（固定）** の履歴を表示する。ヘッダーには接続状態・シグナル品質（顔トラッキング・rPPG・経過時間）・CSV出力ボタンを備え、UIデザインは Figma 参照構成、機能面は [`design.md`](./design.md) に準拠する。
+   - サーバーから返却された集中度スコア（0.0〜1.0）、推定状態（集中 / 非集中、閾値 `0.5175`）、平滑化心拍数（BPM）、rPPG SNR（`details.snr_db`：良好 `>= 3.0 dB` / 注意 `0.0 〜 3.0 dB` / 不良 `< 0.0 dB`）・信号品質、視覚系前処理特徴量（EAR・眼球回転角・頭部回転角）、警告をリアルタイムに表示する。
+   - **モニタリングダッシュボード画面（PC向け1画面収容・2カラム固定構成）**: 全 PC 画面サイズでスクロールせずに全グラフを視認できるようビューポート高へ自動適応し（`lg:h-dvh lg:overflow-hidden`＋`ResizeObserver` 描画）、左カラム上段に Web カメラ映像プレビュー・左カラム下段に「集中度スコア（閾値以上を集中ゾーンとして緑着色）」の時系列グラフと注意事項、右カラム縦3段均等に「EAR」「眼球回転角・頭部回転角」「心拍数（BPM）」の時系列グラフを配置して直近 **120秒分（固定）** の履歴をアクティブ経過時間（`MM:SS`）軸で表示する（再キャリブレーションボタンや講義動画プレイヤーは設けない）。
    - **セッション再開と CSV 自動保存**: `停止` 後に再度測定開始を押下した際、前回セッションの未保存検証ログがある場合は確認ダイアログ（「前回データを自動保存して新規開始しますか？」）を表示し、OK 時にリセット直前で停止・一時停止区間をカットした CSV を自動ダウンロードしたうえで、グラフ履歴および検証ログを初期化して新規測定を開始する。
 8. **検証モード（推論ログ一時保持・手動ローカルエクスポート機能）**:
    - サーバー側にはデータを永続保存しない（6.2節のプライバシー要件を維持）一方、未知タスク（難解講義動画やテトリス等）での精度検証を容易にするため、ブラウザのメモリ上にセッション中の全 `prediction` 履歴（時刻、`concentration_score`, `visual_score`, `vital_score`, `bpm`, 各特徴量、`inference_mode`）を一時保持する。
    - 5分タイムアウト等で WebSocket が自動切断された場合も**自動ダウンロードは行わず**ブラウザ上の履歴を保持し、UI上に配置する **「検証ログ出力ボタン」による手動操作時** または上記 **停止後の再測定開始確認ダイアログで OK した場合** に、**CSV ファイル（形式固定）** としてローカルダウンロードを実行する。
-   - 出力カラム：`time`, `inference_mode`, `concentration_score`, `is_concentrated`, `threshold`, `visual_score`, `vital_score`, `bpm`, `valid_frame_ratio`, `ear_ratio`, `head_pitch_diff`, `head_yaw_diff`, `head_roll_diff`, `gaze_v_deg_diff`, `gaze_h_deg_diff`, `inference_ms`（`null` 値は空欄として出力）。
+   - 出力カラム：`time`, `inference_mode`, `concentration_score`, `is_concentrated`, `threshold`, `visual_score`, `vital_score`, `bpm`, `valid_frame_ratio`, `ear_ratio`, `head_pitch_diff`, `head_yaw_diff`, `head_roll_diff`, `gaze_v_deg_diff`, `gaze_h_deg_diff`, `inference_ms`（`null` 値は空欄として出力。なお表示用の `prediction.bpm` が `snr_db < 0.0` または `45〜150` 範囲外で `null` にマスクされた場合でも、CSV の `bpm` 列には `details.raw_bpm` の正確な算出値を出力する）。
 
 ### 3.2 サーバー側要件（Google Cloud Run）
 
@@ -333,7 +333,7 @@ sequenceDiagram
    ```
 
 3. **推論結果 (`prediction`)**
-   詳細モニタリング画面での時系列グラフ描画のため、`details.features` に前処理済みの視覚系特徴量（直近ウィンドウの最新値または1秒平均値）を含めて返却する。15秒〜45秒未満は `inference_mode: "visual_only"`（`vital_score: null`）、45秒以降は `inference_mode: "full_fusion"` とする。
+   詳細モニタリング画面での時系列グラフ描画およびヘッダー信号品質表示のため、`details` に rPPG SNR（`snr_db`）および前処理済みの視覚系特徴量（`features`：直近ウィンドウの最新値または1秒平均値）を含めて返却する。15秒〜45秒未満は `inference_mode: "visual_only"`（`vital_score: null`）、45秒以降は `inference_mode: "full_fusion"` とする。
    ```json
    {
      "type": "prediction",
@@ -347,6 +347,8 @@ sequenceDiagram
        "visual_score": 0.81,
        "vital_score": 0.69,
        "valid_frame_ratio": 0.98,
+       "snr_db": 8.4,
+       "raw_bpm": 72.4,
        "features": {
          "ear_ratio": 0.96,
          "head_pitch_diff": -1.2,
@@ -393,8 +395,8 @@ sequenceDiagram
 ### 5.3 コンテナ軽量化・ビルド手順（Artifact Registry 経由）
 ローカル SSD 容量の節約、ビルド高速化、および Cloud Run での高速起動のため、以下の方針でコンテナを構築・デプロイする。
 
-- **ビルド・デプロイ方式（Artifact Registry 経由）**:
-  - Docker レイヤーキャッシュを最大限に活かすため、ローカル（`--platform linux/amd64`）でビルドして **Google Cloud Artifact Registry へプッシュし、イメージ指定で Cloud Run へデプロイする方式**を採用する。
+- **ビルド・デプロイ方式（Cloud Build ＋ Artifact Registry 経由）**:
+  - 事前にローカル環境（`uvicorn` + `npm run dev`）で実機結合確認を行った後、ローカルでの Docker ビルドを省略して **Google Cloud Build（`gcloud builds submit`）で `linux/amd64` イメージをビルドし、Artifact Registry 経由で Cloud Run へデプロイする方式**を採用する（`.gcloudignore` / `.dockerignore` で `learning/models/15s/production_p7a/` の固定モデルのみを含め、生データ・ノートブック等を除外する）。
   - `Dockerfile` の `COPY` 順序はキャッシュ効率を高めるため、変更頻度の低い順に以下の通り構成する：
     1. **依存ライブラリ**（`inference_system/backend/requirements.txt` のインストール層。※前処理モジュール `preprocess/` 用に必須の `pandas` を含む推論専用パッケージのみ）
     2. **固定済みモデルファイル**（Visual TS2Vec `.onnx`, PLS, `base_visual_rf`, `base_vital_xgb`, `meta_logreg_4feat`, `model_manifest.json`）
@@ -448,11 +450,11 @@ inference_system/
 │   ├── requirements.txt      # 推論専用軽量依存関係 (PyTorch 除外)
 │   └── Dockerfile            # Cloud Run デプロイ用コンテナ定義
 └── frontend/                 # クライアント (Vercel: Next.js / React / TS / Tailwind CSS)
-    ├── content/              # プライバシーポリシー・手順案内 (privacy.md, introduction.md のみ使用)
+    ├── content/              # 利用規約・プライバシーポリシー (data_collect_eval 準拠: terms.md, privacy.md)
     ├── app/
     │   ├── api/content/      # クレデンシャル検証 & Markdown取得 API Route
     │   ├── page.tsx          # 初期ログイン画面 (QRコード読み取り / パスワード入力)
-    │   ├── InferenceApp.tsx  # プライバシーポリシー同意・手順案内画面 & GET /health 事前ウォームアップ制御
+    │   ├── InferenceApp.tsx  # 利用規約・プライバシーポリシー縦並び同意画面 & サイレント GET /health ウォームアップ制御
     │   ├── types.ts          # 送受信メッセージ & ログ型定義
     │   ├── hooks/            # useWebcam, useFaceLandmarker, useFirebaseAuth, useInferenceSession
     │   ├── lib/              # landmarks.ts, rppg.ts, firebase.ts, csvExport.ts, backendUrls.ts

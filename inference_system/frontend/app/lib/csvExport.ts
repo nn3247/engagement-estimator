@@ -41,7 +41,11 @@ function formatCsvValue(val: unknown): string {
 export function buildVerificationCsv(rows: readonly VerificationLogRow[]): string {
   const header = VERIFICATION_CSV_COLUMNS.join(",");
   const lines = rows.map((row) =>
-    VERIFICATION_CSV_COLUMNS.map((col) => formatCsvValue(row[col])).join(",")
+    VERIFICATION_CSV_COLUMNS.map((col) =>
+      formatCsvValue(
+        col === "bpm" && row.raw_bpm !== undefined ? row.raw_bpm : row[col]
+      )
+    ).join(",")
   );
   return [header, ...lines].join("\n");
 }

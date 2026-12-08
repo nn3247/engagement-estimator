@@ -5,26 +5,32 @@
 
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useId, useMemo, useRef, useState } from "react";
 import type { ChartPoint } from "../../types";
 import {
   clampTooltipLeftPct,
   formatElapsedMmSs,
   resolveHoverIndex,
+  useContainerSize,
 } from "./chartUtils";
 
 interface EarChartProps {
   data: ChartPoint[];
 }
 
-const WIDTH = 540;
-const HEIGHT = 148;
-const PAD = { top: 12, right: 16, bottom: 22, left: 38 };
-const INNER_W = WIDTH - PAD.left - PAD.right;
-const INNER_H = HEIGHT - PAD.top - PAD.bottom;
+const PAD = { top: 10, right: 14, bottom: 18, left: 34 };
 
 export default function EarChart({ data }: EarChartProps) {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const { width, height } = useContainerSize(containerRef, {
+    width: 540,
+    height: 120,
+  });
+  const uid = useId().replace(/:/g, "");
+
+  const innerW = Math.max(10, width - PAD.left - PAD.right);
+  const innerH = Math.max(10, height - PAD.top - PAD.bottom);
 
   const { yMin, yMax, xMin, xMax, validPoints } = useMemo(() => {
     const pts = data.filter(
@@ -55,9 +61,9 @@ export default function EarChart({ data }: EarChartProps) {
   }, [data]);
 
   const toX = (t: number) =>
-    PAD.left + ((t - xMin) / Math.max(1e-6, xMax - xMin)) * INNER_W;
+    PAD.left + ((t - xMin) / Math.max(1e-6, xMax - xMin)) * innerW;
   const toY = (v: number) =>
-    PAD.top + (1 - (v - yMin) / Math.max(1e-6, yMax - yMin)) * INNER_H;
+    PAD.top + (1 - (v - yMin) / Math.max(1e-6, yMax - yMin)) * innerH;
 
   const polyCoords = validPoints.map((d) => ({
     x: toX(d.time),
@@ -67,7 +73,7 @@ export default function EarChart({ data }: EarChartProps) {
     .map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`)
     .join(" ");
 
-  const baselineY = PAD.top + INNER_H;
+  const baselineY = PAD.top + innerH;
   const areaPoints =
     polyCoords.length > 1
       ? `${polyCoords[0].x.toFixed(1)},${baselineY} ${polyPoints} ${polyCoords[polyCoords.length - 1].x.toFixed(1)},${baselineY}`
@@ -84,17 +90,19 @@ export default function EarChart({ data }: EarChartProps) {
       ? displayPoint.ear_ratio
       : null;
 
+  const fillId = `ear-fill-${uid}`;
+
   return (
-    <div className="bg-[#1e293b] border border-[#334155] rounded-[12px] p-4 flex flex-col gap-2">
-      <div className="flex items-start justify-between gap-2">
-        <div>
-          <h3 className="text-[14px] font-bold text-[#f1f5f9]">EAR</h3>
-          <p className="text-[11px] text-[#94a3b8] mt-0.5">
+    <div className="h-full min-h-0 bg-[#1e293b] border border-[#334155] rounded-[12px] px-3.5 py-2.5 flex flex-col gap-1 overflow-hidden">
+      <div className="shrink-0 flex items-center justify-between gap-2">
+        <div className="flex items-baseline gap-2">
+          <h3 className="text-[13px] font-bold text-[#f1f5f9]">EAR</h3>
+          <span className="text-[10px] text-[#94a3b8]">
             特徴量の推移 / 直近120秒
-          </p>
+          </span>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2.5">
           <span className="inline-flex items-center gap-1.5 text-[10px] text-[#cbd5e1]">
             <span className="inline-block w-3 h-[2px] bg-[#22d3ee]" />
             EAR
@@ -105,42 +113,44 @@ export default function EarChart({ data }: EarChartProps) {
         </div>
       </div>
 
-      <div className="relative w-full">
+      <div ref={containerRef} className="relative flex-1 min-h-[82px] w-full">
         <svg
-          viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
-          className="w-full h-auto block select-none"
+          width="100%"
+          height="100%"
+          viewBox={`0 0 ${width} ${height}`}
+          className="block select-none"
           onMouseMove={(e) =>
             setHoverIdx(
-              resolveHoverIndex(e, WIDTH, PAD.left, INNER_W, data.length)
+              resolveHoverIndex(e, width, PAD.left, innerW, data.length)
             )
           }
           onMouseLeave={() => setHoverIdx(null)}
         >
           <defs>
-            <linearGradient id="earFill" x1="0" y1="0" x2="0" y2="1">
+            <linearGradient id={fillId} x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor="#22d3ee" stopOpacity="0.22" />
               <stop offset="100%" stopColor="#22d3ee" stopOpacity="0.01" />
             </linearGradient>
           </defs>
 
           {[0, 0.5, 1].map((frac) => {
-            const y = PAD.top + frac * INNER_H;
+            const y = PAD.top + frac * innerH;
             const val = yMax - frac * (yMax - yMin);
             return (
               <g key={frac}>
                 <line
                   x1={PAD.left}
                   y1={y}
-                  x2={WIDTH - PAD.right}
+                  x2={width - PAD.right}
                   y2={y}
                   stroke="#334155"
                   strokeOpacity={0.65}
                 />
                 <text
-                  x={PAD.left - 6}
+                  x={PAD.left - 5}
                   y={y + 3}
                   textAnchor="end"
-                  className="fill-[#94a3b8] text-[10px] font-mono"
+                  className="fill-[#94a3b8] text-[9px] font-mono"
                 >
                   {val.toFixed(1)}
                 </text>
@@ -149,7 +159,7 @@ export default function EarChart({ data }: EarChartProps) {
           })}
 
           {[0, 0.25, 0.5, 0.75, 1].map((frac) => {
-            const x = PAD.left + frac * INNER_W;
+            const x = PAD.left + frac * innerW;
             const tVal = xMin + frac * (xMax - xMin);
             return (
               <g key={frac}>
@@ -159,11 +169,11 @@ export default function EarChart({ data }: EarChartProps) {
                   x2={x}
                   y2={baselineY}
                   stroke="#334155"
-                  strokeOpacity={0.35}
+                  strokeOpacity={0.3}
                 />
                 <text
                   x={x}
-                  y={HEIGHT - 4}
+                  y={height - 3}
                   textAnchor={
                     frac === 0 ? "start" : frac === 1 ? "end" : "middle"
                   }
@@ -180,7 +190,7 @@ export default function EarChart({ data }: EarChartProps) {
             <line
               x1={PAD.left}
               y1={toY(1.0)}
-              x2={WIDTH - PAD.right}
+              x2={width - PAD.right}
               y2={toY(1.0)}
               stroke="#64748b"
               strokeWidth={1}
@@ -188,7 +198,7 @@ export default function EarChart({ data }: EarChartProps) {
             />
           )}
 
-          {areaPoints && <polygon fill="url(#earFill)" points={areaPoints} />}
+          {areaPoints && <polygon fill={`url(#${fillId})`} points={areaPoints} />}
 
           {validPoints.length > 1 && (
             <polyline
@@ -204,7 +214,7 @@ export default function EarChart({ data }: EarChartProps) {
             <circle
               cx={toX(validPoints[validPoints.length - 1].time)}
               cy={toY(validPoints[validPoints.length - 1].ear_ratio)}
-              r={3.2}
+              r={3}
               fill="#22d3ee"
             />
           )}
@@ -224,7 +234,7 @@ export default function EarChart({ data }: EarChartProps) {
                 <circle
                   cx={toX(hoveredPoint.time)}
                   cy={toY(hoveredPoint.ear_ratio)}
-                  r={4}
+                  r={3.8}
                   fill="#22d3ee"
                   stroke="#0f172a"
                   strokeWidth={1.5}
@@ -236,9 +246,9 @@ export default function EarChart({ data }: EarChartProps) {
 
         {hoveredPoint && (
           <div
-            className="pointer-events-none absolute top-1 z-20 -translate-x-1/2 rounded-[8px] border border-[#475569] bg-[#0f172a]/95 px-2.5 py-1 text-[11px] font-mono tabular-nums text-[#f1f5f9] shadow-xl whitespace-nowrap"
+            className="pointer-events-none absolute top-1 z-20 -translate-x-1/2 rounded-[6px] border border-[#475569] bg-[#0f172a]/95 px-2 py-0.5 text-[10px] font-mono tabular-nums text-[#f1f5f9] shadow-xl whitespace-nowrap"
             style={{
-              left: `${clampTooltipLeftPct(toX(hoveredPoint.time), WIDTH)}%`,
+              left: `${clampTooltipLeftPct(toX(hoveredPoint.time), width)}%`,
             }}
           >
             <span className="text-[#94a3b8] mr-2">
@@ -255,7 +265,7 @@ export default function EarChart({ data }: EarChartProps) {
 
         {validPoints.length === 0 && (
           <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-            <span className="text-xs text-[#94a3b8]">
+            <span className="text-[11px] text-[#94a3b8]">
               15秒ウォームアップ後に描画を開始します
             </span>
           </div>

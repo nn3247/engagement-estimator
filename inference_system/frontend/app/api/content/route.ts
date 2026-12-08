@@ -17,7 +17,7 @@ const rateLimitMap = new Map<string, RateLimitRecord>();
 const RATE_LIMIT_WINDOW_MS = 60 * 1000;
 const MAX_FAILED_ATTEMPTS_PER_WINDOW = 15;
 
-const ALLOWED_FILES = ["privacy", "introduction"] as const;
+const ALLOWED_FILES = ["terms", "privacy"] as const;
 type AllowedFile = (typeof ALLOWED_FILES)[number];
 
 function cleanupExpiredRecords(now: number): void {

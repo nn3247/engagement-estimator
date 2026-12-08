@@ -109,6 +109,8 @@ export interface WsPredictionMessage {
     visual_score: number;
     vital_score: number | null;
     valid_frame_ratio: number;
+    snr_db?: number | null;
+    raw_bpm?: number | null;
     features: VisualFeaturesSnapshot;
   };
   inference_ms: number;
@@ -160,8 +162,10 @@ export interface ChartPoint {
   inference_ms: number;
 }
 
-/** 手動 CSV エクスポート用ログ行（requirement.md 3.1.8 固定16カラム準拠） */
-export type VerificationLogRow = ChartPoint;
+/** 手動・再測定CSV エクスポート用ログ行（requirement.md 3.1.8 固定16カラム準拠、bpm列には非マスクの実測raw_bpmを出力） */
+export interface VerificationLogRow extends ChartPoint {
+  raw_bpm?: number | null;
+}
 
 export type SessionPhase =
   | "idle"

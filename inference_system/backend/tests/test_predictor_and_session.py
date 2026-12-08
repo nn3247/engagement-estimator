@@ -267,3 +267,15 @@ def test_schema_aliases_accepted() -> None:
         }
     )
     assert fmsg.frames[0].client_epoch_ms == 1732600000000.0
+
+
+def test_resolve_bpm_outputs_masks_display_only() -> None:
+    """Display BPM must be None when SNR < 0 or outside [45, 150], while raw_bpm preserves exact values."""
+    from inference_system.backend.app.session import _resolve_bpm_outputs
+
+    assert _resolve_bpm_outputs(72.4, 5.2) == (72.4, 72.4)
+    assert _resolve_bpm_outputs(25.8, 5.2) == (None, 25.8)
+    assert _resolve_bpm_outputs(165.0, 5.2) == (None, 165.0)
+    assert _resolve_bpm_outputs(72.4, -1.5) == (None, 72.4)
+    assert _resolve_bpm_outputs(28.3, -99.0) == (None, 28.3)
+    assert _resolve_bpm_outputs(float("nan"), 5.0) == (None, None)

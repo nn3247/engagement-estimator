@@ -153,6 +153,8 @@ class PredictionDetails(BaseModel):
     visual_score: float
     vital_score: Optional[float] = None
     valid_frame_ratio: float
+    snr_db: Optional[float] = None
+    raw_bpm: Optional[float] = None
     features: VisualFeaturesSnapshot
 
 

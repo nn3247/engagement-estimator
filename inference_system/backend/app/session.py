@@ -51,6 +51,17 @@ class SessionConfig:
     max_nan_ratio: float = 0.1
 
 
+def _resolve_bpm_outputs(
+    raw_bpm: float, snr_db: float
+) -> tuple[Optional[float], Optional[float]]:
+    """Return ``(display_bpm, unmasked_raw_bpm)`` guarding display values on low SNR or out-of-range BPM."""
+    unmasked = round(float(raw_bpm), 3) if np.isfinite(raw_bpm) else None
+    valid_snr = np.isfinite(snr_db) and float(snr_db) >= 0.0
+    if unmasked is not None and valid_snr and 45.0 <= unmasked <= 150.0:
+        return unmasked, unmasked
+    return None, unmasked
+
+
 class InferenceSession:
     """Isolated per-connection state for ring buffering, preprocessing, and inference."""
 
@@ -368,13 +379,15 @@ class InferenceSession:
             for val in [pre.latest_visual_features.get(col)]
         }
 
+        display_bpm, unmasked_bpm = _resolve_bpm_outputs(pre.bpm, pre.snr_db)
+
         return PredictionMessage(
             time=round(float(cum_active_sec), 3),
             inference_mode=pred.inference_mode,  # type: ignore[arg-type]
             concentration_score=round(float(pred.concentration_score), 6),
             is_concentrated=pred.is_concentrated,
             threshold=float(pred.threshold),
-            bpm=(round(float(pre.bpm), 3) if np.isfinite(pre.bpm) else None),
+            bpm=display_bpm,
             details=PredictionDetails(
                 visual_score=round(float(pred.visual_score), 6),
                 vital_score=(
@@ -383,6 +396,12 @@ class InferenceSession:
                     else None
                 ),
                 valid_frame_ratio=round(float(pre.valid_frame_ratio), 4),
+                snr_db=(
+                    round(float(pre.snr_db), 3)
+                    if (np.isfinite(pre.snr_db) and pre.snr_db > -90.0)
+                    else None
+                ),
+                raw_bpm=unmasked_bpm,
                 features=VisualFeaturesSnapshot(**features_dict),
             ),
             inference_ms=round(float(inference_ms), 3),

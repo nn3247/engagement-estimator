@@ -1,6 +1,6 @@
 // ============================================================
 // components/HeaderBar.tsx
-// Figma 準拠ヘッダー: タイトル・接続ステータス・シグナル品質3カード・CSV出力
+// コンパクトヘッダー（全PC画面サイズでの1画面収容対応・シグナル品質・CSV出力）
 // ============================================================
 
 "use client";
@@ -15,8 +15,7 @@ interface HeaderBarProps {
   pauseRemainingSec: number;
   isFaceDetected: boolean;
   validFrameRatio: number | null;
-  latestBpm: number | null;
-  inferenceMs: number | null;
+  latestSnrDb: number | null;
   backendWarmupState: BackendWarmupState;
   logCount: number;
   elapsedSec: number;
@@ -40,8 +39,8 @@ const PHASE_LABELS: Record<
   },
   calibrating: {
     text: "キャリブレーション中",
-    color: "bg-[#123c49] text-[#22d3ee] border-[#22d3ee]/30",
-    dotColor: "bg-[#22d3ee]",
+    color: "bg-[#12352f] text-[#6ee7b7] border-[#34d399]/50",
+    dotColor: "bg-[#34d399]",
     pulse: true,
   },
   warmup: {
@@ -86,8 +85,7 @@ export default function HeaderBar({
   pauseRemainingSec,
   isFaceDetected,
   validFrameRatio,
-  latestBpm,
-  inferenceMs,
+  latestSnrDb,
   backendWarmupState,
   logCount,
   elapsedSec,
@@ -100,16 +98,6 @@ export default function HeaderBar({
     phase === "visual_only" ||
     phase === "full_fusion";
   const isInferring = phase === "visual_only" || phase === "full_fusion";
-
-  const overallQualitySummary = isCameraPaused
-    ? "停止中（状態保持 / 再開可能）"
-    : !isStreaming
-      ? "計測開始を待機しています"
-      : !isFaceDetected
-        ? "顔未検出を検知しています"
-        : phase === "full_fusion"
-          ? "すべての信号が安定しています"
-          : "初期信号を取得しています";
 
   const faceStatusLabel = isCameraPaused
     ? "一時停止"
@@ -126,30 +114,41 @@ export default function HeaderBar({
         ? "text-[#6ee7b7]"
         : "text-[#fda4af]";
 
-  const rppgStatusLabel = isCameraPaused
-    ? "一時停止"
-    : !isInferring
-      ? "待機"
-      : latestBpm !== null
-        ? "良好"
-        : "蓄積中";
-  const rppgStatusColor = isCameraPaused
-    ? "text-orange-300"
-    : !isInferring
-      ? "text-[#94a3b8]"
-      : latestBpm !== null
-        ? "text-[#6ee7b7]"
-        : "text-amber-300";
+  const hasValidSnr =
+    latestSnrDb !== null &&
+    Number.isFinite(latestSnrDb) &&
+    latestSnrDb > -90.0;
+
+  let rppgStatusLabel = "待機";
+  let rppgStatusColor = "text-[#94a3b8]";
+  if (isCameraPaused) {
+    rppgStatusLabel = "一時停止";
+    rppgStatusColor = "text-orange-300";
+  } else if (isInferring) {
+    if (!hasValidSnr) {
+      rppgStatusLabel = "算出不可";
+      rppgStatusColor = "text-[#94a3b8]";
+    } else if (latestSnrDb >= 3.0) {
+      rppgStatusLabel = "良好";
+      rppgStatusColor = "text-[#6ee7b7]";
+    } else if (latestSnrDb >= 0.0) {
+      rppgStatusLabel = "注意";
+      rppgStatusColor = "text-amber-300";
+    } else {
+      rppgStatusLabel = "不良";
+      rppgStatusColor = "text-[#fda4af]";
+    }
+  }
 
   return (
-    <header className="w-full bg-[#0f172a] border-b border-[#334155] shadow-[0_4px_4px_0_rgba(0,0,0,0.25)] px-6 py-2 sticky top-0 z-40">
-      <div className="max-w-[1440px] mx-auto flex flex-wrap items-center justify-between gap-3">
+    <header className="shrink-0 w-full bg-[#0f172a] border-b border-[#334155] shadow-[0_2px_4px_0_rgba(0,0,0,0.25)] px-4 py-1.5 z-40">
+      <div className="max-w-[1600px] mx-auto flex flex-wrap items-center justify-between gap-2">
         {/* Left: Brand Title & Connection Status Pill */}
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-3">
-            <div className="w-8 h-8 rounded-[8px] bg-[#123c49] flex items-center justify-center shrink-0">
+        <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2">
+            <div className="w-7 h-7 rounded-[7px] bg-[#123c49] flex items-center justify-center shrink-0">
               <svg
-                className="w-[22px] h-[22px] text-[#22d3ee]"
+                className="w-[18px] h-[18px] text-[#22d3ee]"
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
@@ -163,13 +162,13 @@ export default function HeaderBar({
                 />
               </svg>
             </div>
-            <h1 className="text-[18px] font-bold tracking-tight text-[#f1f5f9] whitespace-nowrap">
+            <h1 className="text-[15px] sm:text-[16px] font-bold tracking-tight text-[#f1f5f9] whitespace-nowrap">
               リアルタイム集中度モニタリング
             </h1>
           </div>
 
           <span
-            className={`px-3 py-1 text-[12px] font-medium rounded-[14px] border inline-flex items-center gap-2 whitespace-nowrap ${badge.color}`}
+            className={`px-2.5 py-0.5 text-[11px] font-medium rounded-full border inline-flex items-center gap-1.5 whitespace-nowrap ${badge.color}`}
           >
             <span
               className={`w-1.5 h-1.5 rounded-full ${badge.dotColor} ${
@@ -180,65 +179,48 @@ export default function HeaderBar({
           </span>
         </div>
 
-        {/* Center: Signal Quality 3-card strip (Figma 18:2) */}
-        <div className="hidden xl:flex flex-col gap-1">
-          <div className="flex items-center gap-3 text-[12px]">
-            <span className="font-medium text-[#cbd5e1]">シグナル品質</span>
-            <span className="text-[#94a3b8]">{overallQualitySummary}</span>
+        {/* Center: Compact single-row Signal Quality pills */}
+        <div className="hidden xl:flex items-center gap-2 text-[11px]">
+          <div className="bg-[#172234] border border-[#334155]/70 rounded-[6px] px-2.5 py-1 flex items-center gap-2">
+            <span className="text-[#94a3b8]">顔トラッキング</span>
+            <span className={`font-semibold ${faceStatusColor}`}>
+              {faceStatusLabel}
+            </span>
+            {validFrameRatio !== null && (
+              <span className="text-[10px] text-[#94a3b8] font-mono tabular-nums">
+                ({(validFrameRatio * 100).toFixed(0)}%)
+              </span>
+            )}
           </div>
-          <div className="flex items-center gap-2">
-            {/* 1. Face tracking */}
-            <div className="bg-[#172234] rounded-[8px] px-2.5 py-1 min-w-[146px]">
-              <div className="flex items-center justify-between gap-2 text-[11px]">
-                <span className="text-[#94a3b8]">顔トラッキング</span>
-                <span className={`font-medium ${faceStatusColor}`}>
-                  {faceStatusLabel}
-                </span>
-              </div>
-              <div className="text-[10px] text-[#94a3b8] font-mono tabular-nums">
-                {validFrameRatio !== null
-                  ? `有効率 ${(validFrameRatio * 100).toFixed(0)}% / 468点`
-                  : "ランドマーク 468点"}
-              </div>
-            </div>
 
-            {/* 2. rPPG quality */}
-            <div className="bg-[#172234] rounded-[8px] px-2.5 py-1 min-w-[146px]">
-              <div className="flex items-center justify-between gap-2 text-[11px]">
-                <span className="text-[#94a3b8]">rPPG 信号品質</span>
-                <span className={`font-medium ${rppgStatusColor}`}>
-                  {rppgStatusLabel}
-                </span>
-              </div>
-              <div className="text-[10px] text-[#94a3b8] font-mono tabular-nums">
-                {inferenceMs !== null
-                  ? `推論遅延 ${inferenceMs.toFixed(1)} ms`
-                  : "45s因果窓で有効化"}
-              </div>
-            </div>
+          <div className="bg-[#172234] border border-[#334155]/70 rounded-[6px] px-2.5 py-1 flex items-center gap-2">
+            <span className="text-[#94a3b8]">rPPG</span>
+            <span className={`font-semibold ${rppgStatusColor}`}>
+              {rppgStatusLabel}
+            </span>
+            {hasValidSnr && (
+              <span className="text-[10px] text-[#94a3b8] font-mono tabular-nums">
+                SNR {latestSnrDb.toFixed(1)} dB
+              </span>
+            )}
+          </div>
 
-            {/* 3. Elapsed active time */}
-            <div className="bg-[#172234] rounded-[8px] px-2.5 py-1 min-w-[138px]">
-              <div className="flex items-center justify-between gap-2 text-[11px]">
-                <span className="text-[#94a3b8]">計測経過時間</span>
-                <span className="font-medium font-mono tabular-nums text-[#f1f5f9]">
-                  {formatElapsedMmSs(elapsedSec)}
-                </span>
-              </div>
-              <div className="text-[10px] text-[#94a3b8] font-mono tabular-nums">
-                {isCameraPaused
-                  ? `切断まで ${formatElapsedMmSs(pauseRemainingSec)}`
-                  : isStreaming
-                    ? "セッション継続中"
-                    : "待機中"}
-              </div>
-            </div>
+          <div className="bg-[#172234] border border-[#334155]/70 rounded-[6px] px-2.5 py-1 flex items-center gap-2">
+            <span className="text-[#94a3b8]">経過</span>
+            <span className="font-semibold font-mono tabular-nums text-[#f1f5f9]">
+              {formatElapsedMmSs(elapsedSec)}
+            </span>
+            {isCameraPaused && (
+              <span className="text-[10px] text-orange-300 font-mono tabular-nums">
+                (残り {formatElapsedMmSs(pauseRemainingSec)})
+              </span>
+            )}
           </div>
         </div>
 
         {/* Right: Backend API state & Manual CSV export button */}
-        <div className="flex items-center gap-2.5">
-          <span className="px-2.5 py-1 rounded-[7px] bg-[#172234] border border-[#334155] text-[11px] text-[#94a3b8] hidden sm:inline-flex items-center gap-1.5">
+        <div className="flex items-center gap-2">
+          <span className="px-2 py-1 rounded-[6px] bg-[#172234] border border-[#334155] text-[10px] text-[#94a3b8] hidden sm:inline-flex items-center gap-1.5">
             <span
               className={`w-1.5 h-1.5 rounded-full ${
                 backendWarmupState === "ready"
@@ -260,7 +242,7 @@ export default function HeaderBar({
             type="button"
             onClick={onExportCsv}
             disabled={logCount === 0}
-            className="h-[36px] px-3.5 rounded-[7px] text-[13px] font-medium bg-[#1e293b] hover:bg-[#334155] text-[#cbd5e1] border border-[#475569] disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer tabular-nums whitespace-nowrap"
+            className="h-[30px] px-3 rounded-[6px] text-[12px] font-medium bg-[#1e293b] hover:bg-[#334155] text-[#cbd5e1] border border-[#475569] disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer tabular-nums whitespace-nowrap"
             title="検証用推論ログをCSV形式で手動ダウンロードします"
           >
             検証ログ CSV ({logCount})

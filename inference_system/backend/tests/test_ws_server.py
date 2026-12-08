@@ -182,6 +182,8 @@ def test_ws_full_lifecycle_warmup_pause_resume_and_predictions(
             assert vis_pred["inference_mode"] == "visual_only"
             assert vis_pred["details"]["vital_score"] is None
             assert 0.0 <= vis_pred["concentration_score"] <= 1.0
+            assert "snr_db" in vis_pred["details"]
+            assert "raw_bpm" in vis_pred["details"]
             assert "ear_ratio" in vis_pred["details"]["features"]
 
             # Stream active 18..50s (shifted by +30s) -> full_fusion prediction
@@ -194,4 +196,6 @@ def test_ws_full_lifecycle_warmup_pause_resume_and_predictions(
             assert full_pred["type"] == "prediction"
             assert full_pred["inference_mode"] == "full_fusion"
             assert full_pred["details"]["vital_score"] is not None
+            assert isinstance(full_pred["details"]["snr_db"], float)
+            assert isinstance(full_pred["details"]["raw_bpm"], float)
             assert 0.0 <= full_pred["concentration_score"] <= 1.0

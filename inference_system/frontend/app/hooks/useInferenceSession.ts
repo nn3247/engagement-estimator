@@ -485,7 +485,11 @@ export function useInferenceSession({
                 ? next.slice(next.length - CHART_HISTORY_MAX_POINTS)
                 : next;
             });
-            setVerificationLogs((prev) => [...prev, point]);
+            const logRow: VerificationLogRow = {
+              ...point,
+              raw_bpm: msg.details.raw_bpm ?? msg.bpm,
+            };
+            setVerificationLogs((prev) => [...prev, logRow]);
           } else if (msg.type === "warning") {
             setServerWarning(msg.message);
           } else if (msg.type === "error") {

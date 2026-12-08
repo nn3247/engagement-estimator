@@ -1,7 +1,7 @@
 // ============================================================
 // components/QrScanner.tsx
 // html5-qrcode を用いた QR ログインスキャナ
-// （React StrictMode の二重マウントおよび play() AbortError 対策済み）
+// （読み取り後・アンマウント時の全 MediaStreamTrack 完全停止および StrictMode 競合対策済み）
 // ============================================================
 
 "use client";
@@ -14,91 +14,137 @@ interface QrScannerProps {
   onError?: (error: string) => void;
 }
 
+// モジュール全体で直前のカメラ解放完了を待機・全ストリームを追跡し、StrictMode 二重起動によるリークを防止する
+let pendingReleaseChain: Promise<void> = Promise.resolve();
+const activeQrStreams = new Set<MediaStream>();
+
+function stopVideoElementTracks(container: HTMLElement | null): void {
+  if (!container) return;
+  const videos = container.querySelectorAll("video");
+  videos.forEach((v) => {
+    const src = v.srcObject;
+    if (src && "getTracks" in src) {
+      const stream = src as MediaStream;
+      activeQrStreams.add(stream);
+      stream.getTracks().forEach((track) => {
+        try {
+          track.stop();
+        } catch {
+          // ignore
+        }
+      });
+      v.srcObject = null;
+    }
+  });
+}
+
+function stopAllTrackedQrStreams(): void {
+  activeQrStreams.forEach((stream) => {
+    stream.getTracks().forEach((track) => {
+      try {
+        track.stop();
+      } catch {
+        // ignore
+      }
+    });
+  });
+  activeQrStreams.clear();
+}
+
+function collectContainerStreams(container: HTMLElement | null): void {
+  if (!container) return;
+  const videos = container.querySelectorAll("video");
+  videos.forEach((v) => {
+    const src = v.srcObject;
+    if (src && "getTracks" in src) {
+      activeQrStreams.add(src as MediaStream);
+    }
+  });
+}
+
 export default function QrScanner({ onScanSuccess, onError }: QrScannerProps) {
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [isStarting, setIsStarting] = useState(true);
-  const scannerRef = useRef<Html5Qrcode | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const onScanSuccessRef = useRef(onScanSuccess);
+  const onErrorRef = useRef(onError);
+
+  useEffect(() => {
+    onScanSuccessRef.current = onScanSuccess;
+  }, [onScanSuccess]);
+
+  useEffect(() => {
+    onErrorRef.current = onError;
+  }, [onError]);
 
   useEffect(() => {
     let isCancelled = false;
-    let isStopping = false;
+    let releasePromise: Promise<void> | null = null;
     let localScanner: Html5Qrcode | null = null;
     let startPromise: Promise<null> | null = null;
+    const containerEl = containerRef.current;
 
-    const stopAndReleaseCamera = async (scanner: Html5Qrcode | null) => {
-      if (!scanner || isStopping) return;
-      isStopping = true;
+    const stopAndReleaseCamera = (scanner: Html5Qrcode | null): Promise<void> => {
+      if (releasePromise) return releasePromise;
 
-      try {
-        if (startPromise) {
-          try {
-            await startPromise;
-          } catch {
-            // ignore startup error on cleanup
-          }
-        }
-
-        if (scanner.isScanning) {
-          try {
-            await scanner.stop();
-          } catch (e: unknown) {
-            const msg = e instanceof Error ? e.message : String(e);
-            if (!msg.includes("removeChild") && !msg.includes("not running")) {
-              console.warn("Scanner stop warning:", e);
-            }
-          }
-        }
-
-        const container = document.getElementById("qr-reader");
-        if (container) {
-          const videoElements = container.getElementsByTagName("video");
-          for (let i = 0; i < videoElements.length; i++) {
-            const v = videoElements[i];
+      const task = (async () => {
+        try {
+          if (startPromise) {
             try {
-              v.pause();
+              await startPromise;
             } catch {
-              // ignore pause error
-            }
-            if (v.srcObject && "getTracks" in (v.srcObject as MediaStream)) {
-              (v.srcObject as MediaStream).getTracks().forEach((track) => {
-                try {
-                  track.stop();
-                } catch {
-                  // ignore
-                }
-              });
-              v.srcObject = null;
+              // ignore startup error on cleanup
             }
           }
 
-          if (document.body.contains(container) && !scanner.isScanning) {
+          // scanner.stop() が video 要素を DOM から外す前に全ストリームを回収する
+          collectContainerStreams(containerEl);
+
+          if (scanner && scanner.isScanning) {
             try {
-              scanner.clear();
+              await scanner.stop();
+            } catch (e: unknown) {
+              const msg = e instanceof Error ? e.message : String(e);
+              if (!msg.includes("removeChild") && !msg.includes("not running")) {
+                console.warn("Scanner stop warning:", e);
+              }
+            }
+          }
+
+          stopVideoElementTracks(containerEl);
+          stopAllTrackedQrStreams();
+
+          if (scanner && containerEl && document.body.contains(containerEl)) {
+            try {
+              if (!scanner.isScanning) {
+                scanner.clear();
+              }
             } catch {
               // ignore clear error
             }
           }
+        } catch (e) {
+          console.warn("Camera release warning:", e);
         }
-      } catch (e) {
-        console.warn("Camera release warning:", e);
-      } finally {
-        isStopping = false;
-      }
+      })();
+
+      releasePromise = task;
+      pendingReleaseChain = pendingReleaseChain.then(() => task, () => task);
+      return task;
     };
 
     const startScanner = async () => {
       setIsStarting(true);
       setCameraError(null);
 
-      // StrictMode による同期アンマウント時は起動自体をスキップし AbortError を防ぐ
-      await new Promise((r) => setTimeout(r, 60));
-      const container = document.getElementById("qr-reader");
-      if (!container || isCancelled) return;
+      // 直前のアンマウントによるカメラ解放と StrictMode の同期アンマウント完了を待つ
+      await pendingReleaseChain;
+      await new Promise((r) => setTimeout(r, 80));
+      if (!containerEl || isCancelled) return;
 
       try {
         const scanner = new Html5Qrcode("qr-reader");
         localScanner = scanner;
-        scannerRef.current = scanner;
 
         const config = {
           fps: 10,
@@ -109,7 +155,7 @@ export default function QrScanner({ onScanSuccess, onError }: QrScannerProps) {
           if (isCancelled) return;
           isCancelled = true;
           await stopAndReleaseCamera(localScanner);
-          onScanSuccess(decodedText);
+          onScanSuccessRef.current(decodedText);
         };
 
         const handleError = () => {
@@ -134,6 +180,7 @@ export default function QrScanner({ onScanSuccess, onError }: QrScannerProps) {
             primaryErr instanceof DOMException &&
             primaryErr.name === "AbortError"
           ) {
+            await stopAndReleaseCamera(scanner);
             return;
           }
           const fallbackCameras = await Html5Qrcode.getCameras().catch(
@@ -156,6 +203,9 @@ export default function QrScanner({ onScanSuccess, onError }: QrScannerProps) {
           await p;
         }
 
+        // 起動直後に作成された <video> の MediaStream を必ず追跡リストへ登録する
+        collectContainerStreams(containerEl);
+
         if (isCancelled) {
           await stopAndReleaseCamera(scanner);
         } else {
@@ -170,7 +220,7 @@ export default function QrScanner({ onScanSuccess, onError }: QrScannerProps) {
           const msg =
             "カメラの起動に失敗しました。カメラの利用権限を許可するか、下のボタンからパスワード入力を行ってください。";
           setCameraError(msg);
-          onError?.(msg);
+          onErrorRef.current?.(msg);
           console.warn("Scanner start error:", err);
         }
       }
@@ -180,24 +230,22 @@ export default function QrScanner({ onScanSuccess, onError }: QrScannerProps) {
 
     return () => {
       isCancelled = true;
-      if (localScanner) {
-        void stopAndReleaseCamera(localScanner);
-        scannerRef.current = null;
-      }
+      void stopAndReleaseCamera(localScanner);
     };
-  }, [onScanSuccess, onError]);
+  }, []);
 
   return (
     <div className="w-full flex flex-col items-center">
       <div
         id="qr-reader"
-        className="w-full max-w-[320px] min-h-[260px] rounded-lg overflow-hidden bg-black relative"
+        ref={containerRef}
+        className="w-full max-w-[320px] min-h-[260px] rounded-[8px] overflow-hidden bg-black relative"
       />
       {isStarting && !cameraError && (
-        <p className="text-slate-400 text-xs mt-3">カメラを起動しています...</p>
+        <p className="text-[#94a3b8] text-xs mt-3">カメラを起動しています...</p>
       )}
       {cameraError && (
-        <p className="text-rose-400 text-xs mt-3 text-center">{cameraError}</p>
+        <p className="text-[#fda4af] text-xs mt-3 text-center">{cameraError}</p>
       )}
     </div>
   );

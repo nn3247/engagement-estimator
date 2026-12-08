@@ -5,12 +5,13 @@
 
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import type { ChartPoint } from "../../types";
 import {
   clampTooltipLeftPct,
   formatElapsedMmSs,
   resolveHoverIndex,
+  useContainerSize,
 } from "./chartUtils";
 
 interface HeadGazeChartProps {
@@ -39,15 +40,19 @@ const ANGLE_SERIES: AngleSeriesConfig[] = [
   { key: "gaze_h_deg_diff", label: "Gaze H", color: "#c084fc", isDashed: true },
 ];
 
-const WIDTH = 540;
-const HEIGHT = 148;
-const PAD = { top: 12, right: 16, bottom: 22, left: 38 };
-const INNER_W = WIDTH - PAD.left - PAD.right;
-const INNER_H = HEIGHT - PAD.top - PAD.bottom;
+const PAD = { top: 10, right: 14, bottom: 18, left: 34 };
 
 export default function HeadGazeChart({ data }: HeadGazeChartProps) {
   const [hiddenKeys, setHiddenKeys] = useState<Record<string, boolean>>({});
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const { width, height } = useContainerSize(containerRef, {
+    width: 540,
+    height: 120,
+  });
+
+  const innerW = Math.max(10, width - PAD.left - PAD.right);
+  const innerH = Math.max(10, height - PAD.top - PAD.bottom);
 
   const toggleSeries = (key: string) => {
     setHiddenKeys((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -90,30 +95,27 @@ export default function HeadGazeChart({ data }: HeadGazeChartProps) {
   }, [data, hiddenKeys]);
 
   const toX = (t: number) =>
-    PAD.left + ((t - xMin) / Math.max(1e-6, xMax - xMin)) * INNER_W;
+    PAD.left + ((t - xMin) / Math.max(1e-6, xMax - xMin)) * innerW;
   const toY = (v: number) =>
-    PAD.top + (1 - (v - yMin) / Math.max(1e-6, yMax - yMin)) * INNER_H;
+    PAD.top + (1 - (v - yMin) / Math.max(1e-6, yMax - yMin)) * innerH;
 
   const activeHoverIdx =
     hoverIdx !== null && data.length > 0
       ? Math.min(hoverIdx, data.length - 1)
       : null;
   const hoveredPoint = activeHoverIdx !== null ? data[activeHoverIdx] : null;
-  const baselineY = PAD.top + INNER_H;
+  const baselineY = PAD.top + innerH;
 
   return (
-    <div className="bg-[#1e293b] border border-[#334155] rounded-[12px] p-4 flex flex-col gap-2">
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div>
-          <h3 className="text-[14px] font-bold text-[#f1f5f9] flex items-center gap-2">
-            <span>眼球回転角・頭部回転角</span>
-            <span className="text-[10px] font-mono font-normal text-[#94a3b8]">
-              deg（頭部:実線 / 眼球:破線）
-            </span>
+    <div className="h-full min-h-0 bg-[#1e293b] border border-[#334155] rounded-[12px] px-3.5 py-2.5 flex flex-col gap-1 overflow-hidden">
+      <div className="shrink-0 flex flex-wrap items-center justify-between gap-1.5">
+        <div className="flex items-baseline gap-2">
+          <h3 className="text-[13px] font-bold text-[#f1f5f9]">
+            眼球回転角・頭部回転角
           </h3>
-          <p className="text-[11px] text-[#94a3b8] mt-0.5">
-            特徴量の推移 / 直近120秒
-          </p>
+          <span className="text-[10px] text-[#94a3b8]">
+            deg（頭部:実線 / 眼球:破線）
+          </span>
         </div>
 
         <div className="flex flex-wrap gap-1 justify-end">
@@ -124,17 +126,17 @@ export default function HeadGazeChart({ data }: HeadGazeChartProps) {
                 key={s.key}
                 type="button"
                 onClick={() => toggleSeries(s.key)}
-                className={`px-1.5 py-0.5 rounded-[6px] text-[10px] font-medium border transition cursor-pointer inline-flex items-center gap-1.5 ${
+                className={`px-1.5 py-0.5 rounded-[5px] text-[9px] font-medium border transition cursor-pointer inline-flex items-center gap-1 ${
                   hidden
                     ? "bg-[#172234] text-[#64748b] border-[#334155]"
                     : "bg-[#172234] text-[#cbd5e1] border-[#475569]"
                 }`}
               >
-                <svg width="14" height="6" viewBox="0 0 14 6" aria-hidden="true">
+                <svg width="12" height="6" viewBox="0 0 12 6" aria-hidden="true">
                   <line
                     x1="0"
                     y1="3"
-                    x2="14"
+                    x2="12"
                     y2="3"
                     stroke={hidden ? "#475569" : s.color}
                     strokeWidth="2"
@@ -148,35 +150,37 @@ export default function HeadGazeChart({ data }: HeadGazeChartProps) {
         </div>
       </div>
 
-      <div className="relative w-full">
+      <div ref={containerRef} className="relative flex-1 min-h-[82px] w-full">
         <svg
-          viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
-          className="w-full h-auto block select-none"
+          width="100%"
+          height="100%"
+          viewBox={`0 0 ${width} ${height}`}
+          className="block select-none"
           onMouseMove={(e) =>
             setHoverIdx(
-              resolveHoverIndex(e, WIDTH, PAD.left, INNER_W, data.length)
+              resolveHoverIndex(e, width, PAD.left, innerW, data.length)
             )
           }
           onMouseLeave={() => setHoverIdx(null)}
         >
           {[0, 0.5, 1].map((frac) => {
-            const y = PAD.top + frac * INNER_H;
+            const y = PAD.top + frac * innerH;
             const val = yMax - frac * (yMax - yMin);
             return (
               <g key={frac}>
                 <line
                   x1={PAD.left}
                   y1={y}
-                  x2={WIDTH - PAD.right}
+                  x2={width - PAD.right}
                   y2={y}
                   stroke="#334155"
                   strokeOpacity={0.65}
                 />
                 <text
-                  x={PAD.left - 6}
+                  x={PAD.left - 5}
                   y={y + 3}
                   textAnchor="end"
-                  className="fill-[#94a3b8] text-[10px] font-mono"
+                  className="fill-[#94a3b8] text-[9px] font-mono"
                 >
                   {val.toFixed(0)}°
                 </text>
@@ -185,7 +189,7 @@ export default function HeadGazeChart({ data }: HeadGazeChartProps) {
           })}
 
           {[0, 0.25, 0.5, 0.75, 1].map((frac) => {
-            const x = PAD.left + frac * INNER_W;
+            const x = PAD.left + frac * innerW;
             const tVal = xMin + frac * (xMax - xMin);
             return (
               <g key={frac}>
@@ -195,11 +199,11 @@ export default function HeadGazeChart({ data }: HeadGazeChartProps) {
                   x2={x}
                   y2={baselineY}
                   stroke="#334155"
-                  strokeOpacity={0.35}
+                  strokeOpacity={0.3}
                 />
                 <text
                   x={x}
-                  y={HEIGHT - 4}
+                  y={height - 3}
                   textAnchor={
                     frac === 0 ? "start" : frac === 1 ? "end" : "middle"
                   }
@@ -216,7 +220,7 @@ export default function HeadGazeChart({ data }: HeadGazeChartProps) {
             <line
               x1={PAD.left}
               y1={toY(0)}
-              x2={WIDTH - PAD.right}
+              x2={width - PAD.right}
               y2={toY(0)}
               stroke="#64748b"
               strokeWidth={1}
@@ -240,7 +244,7 @@ export default function HeadGazeChart({ data }: HeadGazeChartProps) {
                 key={s.key}
                 fill="none"
                 stroke={s.color}
-                strokeWidth={1.7}
+                strokeWidth={1.6}
                 strokeDasharray={s.isDashed ? "5 3" : undefined}
                 strokeLinejoin="round"
                 points={pts.join(" ")}
@@ -263,15 +267,15 @@ export default function HeadGazeChart({ data }: HeadGazeChartProps) {
 
         {hoveredPoint && (
           <div
-            className="pointer-events-none absolute top-1 z-20 -translate-x-1/2 rounded-[8px] border border-[#475569] bg-[#0f172a]/95 px-2.5 py-1.5 text-[10px] font-mono tabular-nums text-[#f1f5f9] shadow-xl whitespace-nowrap"
+            className="pointer-events-none absolute top-1 z-20 -translate-x-1/2 rounded-[6px] border border-[#475569] bg-[#0f172a]/95 px-2 py-1 text-[9px] font-mono tabular-nums text-[#f1f5f9] shadow-xl whitespace-nowrap"
             style={{
-              left: `${clampTooltipLeftPct(toX(hoveredPoint.time), WIDTH)}%`,
+              left: `${clampTooltipLeftPct(toX(hoveredPoint.time), width)}%`,
             }}
           >
             <div className="text-[#cbd5e1] font-semibold mb-0.5">
               {formatElapsedMmSs(hoveredPoint.time)}
             </div>
-            <div className="grid grid-cols-2 gap-x-3 gap-y-0.5">
+            <div className="grid grid-cols-2 gap-x-2.5 gap-y-0.5">
               {ANGLE_SERIES.filter((s) => !hiddenKeys[s.key]).map((s) => {
                 const v = hoveredPoint[s.key];
                 return (
@@ -286,7 +290,7 @@ export default function HeadGazeChart({ data }: HeadGazeChartProps) {
 
         {data.length === 0 && (
           <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-            <span className="text-xs text-[#94a3b8]">
+            <span className="text-[11px] text-[#94a3b8]">
               15秒ウォームアップ後に描画を開始します
             </span>
           </div>

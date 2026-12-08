@@ -1,6 +1,6 @@
 // ============================================================
 // app/page.tsx
-// Step 1: 初期ログイン画面（QRコード読み取り / パスワード入力）
+// 初期ログイン画面（QRコード読み取り / パスワード入力）
 // ============================================================
 
 "use client";
@@ -15,6 +15,7 @@ export default function Page() {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [error, setError] = useState("");
   const [isVerifying, setIsVerifying] = useState(false);
+  const [isScanStopped, setIsScanStopped] = useState(false);
   const [scannerKey, setScannerKey] = useState(0);
 
   const verifyCredential = useCallback(async (credential: string) => {
@@ -62,6 +63,8 @@ export default function Page() {
 
   const handleQrScanSuccess = useCallback(
     async (decodedText: string) => {
+      // QR読み取り完了後は即座にスキャナをアンマウントしてカメラを完全に切る
+      setIsScanStopped(true);
       await verifyCredential(decodedText.trim());
     },
     [verifyCredential]
@@ -76,43 +79,42 @@ export default function Page() {
   }
 
   return (
-    <div className="min-h-screen flex flex-col items-center justify-center p-5">
-      <div className="flex items-center gap-2 text-xs text-slate-400 mb-6">
-        <span className="px-2.5 py-1 rounded-full bg-sky-500/20 text-sky-300 border border-sky-500/40 font-semibold">
-          1. 認証
-        </span>
-        <span className="text-slate-600">→</span>
-        <span className="px-2.5 py-1 rounded-full bg-slate-900 text-slate-500 border border-[#334155]">
-          2. ポリシー同意
-        </span>
-        <span className="text-slate-600">→</span>
-        <span className="px-2.5 py-1 rounded-full bg-slate-900 text-slate-500 border border-[#334155]">
-          3. 推論モニター
-        </span>
-      </div>
-
+    <div className="min-h-screen bg-[#0f172a] flex flex-col items-center justify-center p-5">
       <div className="w-full max-w-md bg-[#1e293b] border border-[#334155] rounded-[12px] p-7 shadow-2xl text-center">
-        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-slate-800/80 border border-slate-700/70 text-[11px] font-medium text-sky-300 mb-3">
-          <span className="w-1.5 h-1.5 rounded-full bg-sky-400" />
-          Concentration AI Monitor
-        </div>
-        <h1 className="text-xl font-bold mb-1.5 text-white tracking-tight">
+        <h1 className="text-xl font-bold mb-2 text-[#f1f5f9] tracking-tight">
           参加者認証
         </h1>
 
         {authMode === "qr" ? (
           <div>
-            <p className="text-slate-400 text-xs sm:text-sm mb-5">
-              参加用QRコードをカメラにかざしてください。認証完了後にカメラは自動解放されます。
+            <p className="text-[#94a3b8] text-xs sm:text-sm mb-5">
+              参加用QRコードをカメラにかざしてください。読み取り完了後、カメラは自動で停止します。
             </p>
 
             {isVerifying ? (
               <div className="py-12 flex flex-col items-center gap-2">
-                <div className="w-8 h-8 border-2 border-sky-400 border-t-transparent rounded-full animate-spin" />
-                <p className="text-sm font-bold text-sky-400 mt-1">認証中...</p>
-                <p className="text-xs text-slate-400">
+                <div className="w-8 h-8 border-2 border-[#22d3ee] border-t-transparent rounded-full animate-spin" />
+                <p className="text-sm font-bold text-[#22d3ee] mt-1">認証中...</p>
+                <p className="text-xs text-[#94a3b8]">
                   QRコードの情報を照合しています
                 </p>
+              </div>
+            ) : isScanStopped ? (
+              <div className="py-8 flex flex-col items-center gap-3">
+                <p className="text-xs text-[#94a3b8]">
+                  カメラを停止しました。再試行する場合は下のボタンを押してください。
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError("");
+                    setIsScanStopped(false);
+                    setScannerKey((k) => k + 1);
+                  }}
+                  className="px-4 py-2 rounded-[8px] border border-[#475569] bg-[#172234] hover:bg-[#334155] text-[#f1f5f9] text-xs font-medium cursor-pointer transition"
+                >
+                  もう一度読み取る
+                </button>
               </div>
             ) : (
               <div>
@@ -128,7 +130,7 @@ export default function Page() {
                       setError("");
                       setScannerKey((k) => k + 1);
                     }}
-                    className="mt-4 px-4 py-2 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs cursor-pointer transition"
+                    className="mt-4 px-4 py-2 rounded-[8px] border border-[#475569] bg-[#172234] hover:bg-[#334155] text-[#f1f5f9] text-xs font-medium cursor-pointer transition"
                   >
                     もう一度読み取る
                   </button>
@@ -136,15 +138,16 @@ export default function Page() {
               </div>
             )}
 
-            <div className="mt-6 pt-5 border-t border-slate-800/90">
+            <div className="mt-6 pt-5 border-t border-[#334155]">
               <button
                 type="button"
                 onClick={() => {
                   setError("");
+                  setIsScanStopped(false);
                   setAuthMode("password");
                 }}
                 disabled={isVerifying}
-                className="w-full py-2.5 rounded-xl border border-slate-700 bg-slate-800/80 hover:bg-slate-700 text-white text-sm font-semibold disabled:opacity-50 transition cursor-pointer"
+                className="w-full py-2.5 rounded-[8px] border border-[#475569] bg-[#172234] hover:bg-[#334155] text-[#f1f5f9] text-sm font-semibold disabled:opacity-50 transition cursor-pointer"
               >
                 パスワード入力でログイン
               </button>
@@ -152,7 +155,7 @@ export default function Page() {
           </div>
         ) : (
           <div>
-            <p className="text-slate-400 text-xs sm:text-sm mb-5">
+            <p className="text-[#94a3b8] text-xs sm:text-sm mb-5">
               許可された参加者用の合言葉を入力してください。
             </p>
 
@@ -166,26 +169,27 @@ export default function Page() {
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 disabled={isVerifying}
-                className="px-3.5 py-2.5 rounded-xl border border-slate-700 bg-slate-950/90 text-white text-sm outline-none focus:border-sky-500 focus:ring-1 focus:ring-sky-500/40 transition"
+                className="px-3.5 py-2.5 rounded-[8px] border border-[#475569] bg-[#0f172a] text-[#f1f5f9] text-sm outline-none focus:border-[#22d3ee] focus:ring-1 focus:ring-[#22d3ee]/40 transition"
               />
               <button
                 type="submit"
                 disabled={isVerifying}
-                className="py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-sm font-bold disabled:opacity-50 transition cursor-pointer shadow-lg shadow-sky-900/30"
+                className="py-2.5 rounded-[8px] bg-[#0284c7] hover:bg-[#0369a1] text-white text-sm font-bold disabled:opacity-50 transition cursor-pointer shadow-lg"
               >
                 {isVerifying ? "認証中..." : "認証して次へ"}
               </button>
             </form>
 
-            <div className="mt-6 pt-5 border-t border-slate-800/90">
+            <div className="mt-6 pt-5 border-t border-[#334155]">
               <button
                 type="button"
                 onClick={() => {
                   setError("");
+                  setIsScanStopped(false);
                   setAuthMode("qr");
                 }}
                 disabled={isVerifying}
-                className="w-full py-2.5 rounded-xl border border-slate-700 bg-slate-800/80 hover:bg-slate-700 text-white text-sm font-semibold disabled:opacity-50 transition cursor-pointer"
+                className="w-full py-2.5 rounded-[8px] border border-[#475569] bg-[#172234] hover:bg-[#334155] text-[#f1f5f9] text-sm font-semibold disabled:opacity-50 transition cursor-pointer"
               >
                 QRコード読み取りに戻る
               </button>
@@ -194,7 +198,7 @@ export default function Page() {
         )}
 
         {error && (
-          <div className="mt-4 rounded-lg bg-rose-500/10 border border-rose-500/30 px-3 py-2 text-rose-300 text-xs font-medium">
+          <div className="mt-4 rounded-[8px] bg-[#b83c4c]/15 border border-[#b83c4c]/40 px-3 py-2 text-[#fda4af] text-xs font-medium">
             {error}
           </div>
         )}

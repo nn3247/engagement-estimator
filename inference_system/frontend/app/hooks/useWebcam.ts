@@ -29,6 +29,7 @@ function stopMediaStream(stream: MediaStream | null): void {
 export function useWebcam(): UseWebcamResult {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const playPromiseRef = useRef<Promise<void> | null>(null);
   const isMountedRef = useRef(true);
   const requestEpochRef = useRef(0);
   const [isRunning, setIsRunning] = useState(false);
@@ -39,12 +40,27 @@ export function useWebcam(): UseWebcamResult {
     const video = videoRef.current;
     if (video) {
       video.onloadedmetadata = null;
-      try {
-        video.pause();
-      } catch {
-        // ignore pause error
+      const pendingPlay = playPromiseRef.current;
+      playPromiseRef.current = null;
+      if (pendingPlay) {
+        // play() が完了する前に同期 pause() を呼ぶと AbortError になるため、完了後に安全に停止する
+        void pendingPlay
+          .catch(() => {
+            // ignore AbortError during teardown
+          })
+          .finally(() => {
+            if (videoRef.current === video && !streamRef.current) {
+              try {
+                video.pause();
+              } catch {
+                // ignore pause error
+              }
+              video.srcObject = null;
+            }
+          });
+      } else {
+        video.srcObject = null;
       }
-      video.srcObject = null;
     }
     stopMediaStream(streamRef.current);
     streamRef.current = null;
@@ -120,7 +136,12 @@ export function useWebcam(): UseWebcamResult {
             }
             try {
               if (videoRef.current.paused) {
-                await videoRef.current.play();
+                const p = videoRef.current.play();
+                playPromiseRef.current = p;
+                await p;
+                if (playPromiseRef.current === p) {
+                  playPromiseRef.current = null;
+                }
               }
               if (!isMountedRef.current || myEpoch !== requestEpochRef.current) {
                 finish(false);
@@ -131,6 +152,7 @@ export function useWebcam(): UseWebcamResult {
               onReady?.();
               finish(true);
             } catch (playErr: unknown) {
+              playPromiseRef.current = null;
               if (
                 playErr instanceof DOMException &&
                 playErr.name === "AbortError"

@@ -18,7 +18,8 @@
    - 停止後の画面には **`[ 再開 ]`**（5分以内なら状態保持で継続）と **`[ カメラ起動・測定開始 ]`**（新規セッション開始）の2ボタンを配置し、未保存の検証ログが残っている状態で新規開始を押した場合は確認ダイアログ（「前回データを自動保存して新規開始しますか？」）を表示して誤消去を防止する。
 4. **【決定済み】グラフ技術選定・共通ツールチップ・同意画面 UX**:
    - React 19 環境での依存競合回避と描画負荷低減のため、**外部ライブラリ非依存の自作インライン SVG チャート**（アニメーション無効、直近120秒スライディング保持）を採用し、4グラフすべてに統一のホバー数値確認ツールチップを設ける。
-   - 同意画面（`InferenceApp.tsx`）および `/api/content` は **`privacy.md`（プライバシーポリシー同意チェックボックス）と `introduction.md`（手順案内表示）の2ファイル構成に縮小**し、`terms.md`・`informed_consent.md` は使用しない（強制スクロールなし）。
+   - 同意画面（`InferenceApp.tsx`）および `/api/content` は `data_collect_eval` 準拠の **縦並び2段構成（`terms.md`・`privacy.md`）** とし、双方のチェックボックス同意で進行する（ステップ表示・サーバー待機中バッジは非表示、裏でサイレント `GET /health` ウォームアップを実施）。
+   - モニター画面は `lg:h-dvh lg:overflow-hidden` と `ResizeObserver` 適応 SVG により、PC 画面サイズを問わずスクロールなしで全グラフを表示し、`ConcentrationChart` は閾値以上を緑色でハイライトする。
 
 5. **【決定済み】グラフ時間幅の固定**:
    - 4つの時系列グラフすべての時間幅は **120秒（直近120点）固定** とし、`60秒 / 120秒` 切替 UI は設けない。
@@ -33,20 +34,19 @@
    - 現行実装（[`backend/config.yaml`](./backend/config.yaml)）の `max_nan_ratio: 0.1`（欠損10%超＝顔検出率90%未満で `LOW_FACE_DETECTION_RATE` 警告・推論スキップ）を基準とする。
 10. **【決定済み】推論コンテナ依存パッケージ管理方針**:
    - 推論専用 [`backend/requirements.txt`](./backend/requirements.txt)（ランタイムで必須の `pandas` 追記を含む）を Dockerfile のインストール基準とし、`pyproject.toml` / `uv.lock` との混在を解消する。
+11. **【決定済み】Figma 照合に伴う追加仕様確定（UI・信号品質・時間軸）**:
+   - **再キャリブレーションボタン**: **不要**（計測開始時の5秒正面キャリブレーションのみとし、計測中の再キャリブレーションボタンは設けない）。
+   - **rPPG 信号品質（SNR）**: バックエンド（[`preprocessor.py`](./backend/app/preprocessor.py) で算出済みの `snr_db`）から推論結果（`details.snr_db`）として値を返却し、ヘッダーの「rPPG 信号品質」表示に対応する。UI 判定閾値は **良好 `>= 3.0 dB` / 注意 `0.0 〜 3.0 dB` / 不良 `< 0.0 dB`**（`-99.0` または `null` は待機／算出不可）とし、**検証ログ CSV への `snr_db` カラム追加は不要**（現行 16 カラム固定を維持）。
+   - **映像プレビュー**: 左カラム上段は講義動画プレイヤーを併設せず、**Webカメラ映像プレビューのまま**とする。
+   - **グラフ X 軸**: 停止・一時停止区間を除外した**アクティブ経過時間（`MM:SS`）**を表示する。
+12. **【決定済み】Phase 5 結合確認およびクラウドビルド・検証方針**:
+   - 最初にローカル環境で `uvicorn`（既存 `.venv` をそのまま利用）＋ `npm run dev` を実行して実機結合確認を行った後、ローカルでの Docker コンテナビルドは行わず **Google Cloud Build（`gcloud builds submit`）＋ Cloud Run** 上でコンテナビルド・本番同等検証を実施する。
 
 ### 1.2 今後決定・確認が必要な事項（未決定事項）
 1. **【未決定】Cloud Run 本番デプロイ先インフラ情報（GCP プロジェクト ID・リージョン）**:
    - Cloud Run デプロイ先の **GCP プロジェクト ID・リージョン（例: `asia-northeast1`）** が未確定（現時点ではローカル開発段階であり、Cloud Run / Vercel デプロイは未実施）。
 2. **【未決定】本番用環境変数・シークレットの準備（デプロイ時確認）**:
    - 共用する `data_collect` Firebase プロジェクトの環境変数・サービスアカウント、`EXPERIMENT_PASSWORD`、本番 WebSocket URL、および `ALLOWED_ORIGINS`（新規 Vercel 本番ドメイン・プレビューURL許容方針）の設定（`INFERENCE_REQUIRE_AUTH=false` 等の開発用バイパスはローカル開発のみとし本番では無効化する運用確認を含む）。
-3. **【未決定】Figma ヘッダー「再キャリブレーション」ボタンの採用是非・仕様（Figma 照合により新規発生）**:
-   - Figma ヘッダー右上に配置されている「再キャリブレーション」ボタンを実装採用するかどうか、および採用時に計測中セッションのリングバッファ・Welford 累積統計量・EMA 状態を保持するかリセットするかの仕様定義。
-4. **【未決定】「rPPG 信号品質」表示における SNR（dB）バックエンド出力対応（Figma 照合により新規発生）**:
-   - Figma ではヘッダーの「rPPG 信号品質」カードに `良好 / SNR 24.8 dB` を表示しているが、現行の推論レスポンス（[`schemas.py`](./backend/app/schemas.py)）には SNR 値が存在しないため暫定的に推論遅延（`ms`）を表示している。バックエンドから SNR 値を返却する拡張を行うかどうか。
-5. **【未決定】同一画面への講義動画プレイヤー併設／切替有無（Figma 照合により新規発生）**:
-   - Figma（フレーム名「リアルタイム集中度モニタリング（動画側）」）では左カラム上部に講義動画プレイヤーが配置されているが、現行要件では Web カメラ映像プレビューを配置している。将来的に同じ画面内で講義動画再生とカメラ切替／PiP 表示を行う予定があるかどうか。
-6. **【未決定】グラフ X 軸・経過時間表記（アクティブ経過 `MM:SS` vs 実時刻 `HH:MM:SS`）（Figma 照合により新規発生）**:
-   - Figma の軸ラベルは実時刻（`12:32:00`〜`12:34:00`）表記となっているが、停止・一時停止区間を除外するバックエンド推論タイムラインと整合させるため現行はアクティブ経過時間（`MM:SS`）を表示している。どちらを最終表記とするか。
 
 ---
 
@@ -70,6 +70,7 @@
 - [x] 推論専用の軽量依存関係（`fastapi`, `uvicorn[standard]`, `websockets`, `onnxruntime` 等、PyTorch 除外）を整理する。
 - [x] `/ws/infer`（WebSocket）と `/health`（ヘルスチェック）を実装し、`lifespan` モデルロード、`firebase-admin` による IDトークン検証、5フレームマイクロバッチ受信・タイムスタンプ昇順ソート、接続スコープ別リングバッファ（50〜60秒分）管理、`Pydantic` バリデーション、`asyncio.to_thread` 実行を組み込む。
 - [x] カメラ OFF 時の `pause` / 再 ON 時の `resume` 制御（バッファ・EMA・Welford 統計量保持、`paused_at` / `total_paused_ms` による累積一時停止時間管理）、および 5分間（300秒）無再開時の自動 WebSocket 切断タイムアウト処理を実装する。
+- [x] `prediction` メッセージ（[`schemas.py`](./backend/app/schemas.py)・[`session.py`](./backend/app/session.py)）の `details` に `preprocessor.py` 算出済みの rPPG SNR 値（`snr_db`）を追加して返却する。
 
 ### Phase 4: フロントエンドの構築（`inference_system/frontend`）
 - [x] `data_collect` をベースに、QRコード読み取り（`html5-qrcode`）・パスワード認証画面および `/api/content` 検証 API Route を実装する（QR用カメラと MediaPipe 用カメラの競合回避・完全解放に注意）。
@@ -77,16 +78,17 @@
 - [x] Firebase Auth 匿名認証・MediaPipe 抽出・5秒キャリブレーション・5フレームマイクロバッチ WebSocket 送受信・集中度スコア/BPM/視覚特徴量のリアルタイム表示 UI（初版）を実装する。
 - [x] `design.md` 改定仕様へフロントエンドを追従改修する（シンプルモードおよび切替トグルの完全削除、`ConcentrationChart` の左下配置への移動、`VisualFeaturesChart` の `EarChart`（比率・`1.0` 基準線）と `HeadGazeChart`（`deg`・`0°` 基準線）への分離）。
 - [x] カメラ ON/OFF 切り替えボタン（WebSocket 維持での `pause` / `resume` 制御、5分経過時切断対応）および検証モード（推論ログ一時保持・手動ボタンのみによる **CSV 固定** ローカルエクスポート、切断後も履歴保持）を実装する（カメラ起動・停止・一時停止/再生コントロールはカメラ画面下へ配置）。
-- [x] `design.md` 改定仕様（UI改善第2弾）および Figma デザインを `inference_system/frontend/` へ反映する（①計測中 `[停止]` のみ→`Paused` 状態（5分WS維持）＋停止後 `[再開]`/`[カメラ起動・測定開始]` 併置へのボタン統一、②再測定開始時の確認ダイアログOKでの停止区間カットCSV自動ダウンロード＋リセット、③`InferenceApp.tsx`・`api/content/route.ts`・`page.tsx` の `privacy.md`/`introduction.md` 2ファイル限定化による 404 解消、④`ConcentrationChart`・`HeartRateChart` へのホバーツールチップ追加と `HeadGazeChart` の頭部実線/視線破線区別、⑤Figma ダークスレート配色・シグナル品質3カード・注意事項表示の適用）。
+- [x] 認証・同意画面・キャリブレーション・1画面収容・集中ゾーン着色の UI/UX 改修を反映する（認証画面のアプリバッジ／ステップ表示削除、QR 読み取り後の全 `MediaStreamTrack` 完全解放と再起動待機、`terms.md`/`privacy.md` 縦並び同意画面＆サーバー状態表示削除、`data_collect_eval` 準拠キャリブレーション表示、`lg:h-dvh`＋`ResizeObserver` によるスクロール不要レイアウト、`ConcentrationChart` 閾値超過ゾーンの緑ハイライト）。
+- [x] バックエンドから返却される `details.snr_db` をフロントエンド（`types.ts`, `HeaderBar.tsx`）で受信し、ヘッダー「rPPG 信号品質」表示に反映する（良好 `>= 3.0 dB` / 注意 `0.0 〜 3.0 dB` / 不良 `< 0.0 dB` / `-99.0`・`null` は待機表示。CSV カラム追加は行わない）。
 
-### Phase 5: コンテナ軽量化・ローカル結合テスト & デプロイ
+### Phase 5: ローカル結合確認・コンテナ軽量化 & クラウド検証・デプロイ
 
 #### Phase 5 実施前の確認・決定事項
 - [x] Vercel デプロイ構成の確認：既存の `data_collect` プロジェクト（[../.vercel/repo.json](../.vercel/repo.json)）とは別に、新規 Vercel プロジェクト（Root Directory = `inference_system/frontend`）を作成する運用で確定。
 - [ ] インフラ環境情報・認証設定の確認：共用する `data_collect` Firebase プロジェクトの環境変数・サービスアカウント、および Cloud Run 用の GCP プロジェクト ID・リージョン（例: `asia-northeast1`）を確定・準備する（デプロイ実施時に `.env.local` / Vercel Env / Cloud Run Env へ設定）。
 
 #### 実装・デプロイタスク
-- [ ] 推論専用 `backend/requirements.txt` へ不足している `pandas` を追記し、推論専用 `Dockerfile`（依存 → 固定モデル → アプリコードの `COPY` 順、重い学習・可視化ライブラリおよび PyTorch 除外、`onnxruntime` 搭載）と `.dockerignore` を整備する。
-- [ ] ローカル（`--platform linux/amd64`）でコンテナをビルドし、フロントエンドとの End-to-End 接続・推論レイテンシ（500ms 以内）を確認する。
-- [ ] Artifact Registry へイメージをプッシュし、Google Cloud Run へデプロイする（通常 `min-instances=0` / デモ・実験時のみ `1`、タイムアウト `3600s`、メモリ `2〜4GiB`、CPU `2 vCPU` 以上、Firebase サービスアカウント環境変数設定）。
-- [ ] フロントエンドを Vercel へデプロイし、本番環境での疎通確認を行う。
+- [ ] ローカル環境で `uvicorn`（既存 `.venv`）＋ `npm run dev` を起動し、カメラ連携・キャリブレーション・リアルタイム推論・停止/再開・CSV 出力の End-to-End 動作を確認する。
+- [ ] 推論専用 `backend/requirements.txt` へ不足している `pandas` を追記し、推論専用 `Dockerfile`（依存 → 固定モデル → アプリコードの `COPY` 順、重い学習・可視化ライブラリおよび PyTorch 除外、`onnxruntime` 搭載）と `.dockerignore` / `.gcloudignore`（`learning/models/15s/production_p7a/` を含める設定）を整備する。
+- [ ] Google Cloud Build（`gcloud builds submit`）でイメージをビルドして Artifact Registry へプッシュし、Google Cloud Run へデプロイする（通常 `min-instances=0` / デモ・実験時のみ `1`、タイムアウト `3600s`、メモリ `2〜4GiB`、CPU `2 vCPU` 以上、Firebase サービスアカウント環境変数設定）。
+- [ ] Cloud Run 上での End-to-End 接続・コールドスタート・推論レイテンシ（500ms 以内）を検証し、フロントエンドを Vercel へデプロイして本番疎通確認を行う。
