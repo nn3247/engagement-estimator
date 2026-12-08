@@ -1,0 +1,29 @@
+model_dir: "../../learning/models/15s/production_p7a"
+
+model_files:
+  ts2vec_onnx: "ts2vec_model_visual_15s.onnx"
+  pls_model: "pls_model.joblib"
+  base_visual_rf: "base_visual_rf.joblib"
+  base_vital_xgb: "base_vital_xgb.joblib"
+  meta_logreg: "meta_logreg_4feat.joblib"
+  manifest: "model_manifest.json"
+
+inference:
+  window_sec: 15.0
+  hrv_window_sec: 45.0
+  stride_sec: 1.0
+  target_fs: 50.0
+  buffer_max_sec: 65.0
+  ema_alpha: 0.5
+  threshold: 0.5175
+  face_missing_reset_sec: 5.0
+  pause_timeout_sec: 300.0
+  pause_check_interval_sec: 5.0
+  min_std_guard: 1.0e-6
+  max_nan_ratio: 0.1
+
+auth:
+  require_firebase_auth: true
+  allowed_origins:
+    - "http://localhost:3000"
+    - "http://127.0.0.1:3000"

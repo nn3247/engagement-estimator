@@ -1,0 +1,297 @@
+// ============================================================
+// components/charts/HeadGazeChart.tsx
+// 右カラム2段目: 眼球回転角(破線)・頭部回転角(実線)の時系列グラフ（deg単一Y軸・0°基準線・直近120秒）
+// ============================================================
+
+"use client";
+
+import React, { useMemo, useState } from "react";
+import type { ChartPoint } from "../../types";
+import {
+  clampTooltipLeftPct,
+  formatElapsedMmSs,
+  resolveHoverIndex,
+} from "./chartUtils";
+
+interface HeadGazeChartProps {
+  data: ChartPoint[];
+}
+
+interface AngleSeriesConfig {
+  key: keyof Pick<
+    ChartPoint,
+    | "head_pitch_diff"
+    | "head_yaw_diff"
+    | "head_roll_diff"
+    | "gaze_v_deg_diff"
+    | "gaze_h_deg_diff"
+  >;
+  label: string;
+  color: string;
+  isDashed: boolean;
+}
+
+const ANGLE_SERIES: AngleSeriesConfig[] = [
+  { key: "head_pitch_diff", label: "Head Pitch", color: "#fbbf24", isDashed: false },
+  { key: "head_yaw_diff", label: "Head Yaw", color: "#f59e0b", isDashed: false },
+  { key: "head_roll_diff", label: "Head Roll", color: "#38bdf8", isDashed: false },
+  { key: "gaze_v_deg_diff", label: "Gaze V", color: "#a78bfa", isDashed: true },
+  { key: "gaze_h_deg_diff", label: "Gaze H", color: "#c084fc", isDashed: true },
+];
+
+const WIDTH = 540;
+const HEIGHT = 148;
+const PAD = { top: 12, right: 16, bottom: 22, left: 38 };
+const INNER_W = WIDTH - PAD.left - PAD.right;
+const INNER_H = HEIGHT - PAD.top - PAD.bottom;
+
+export default function HeadGazeChart({ data }: HeadGazeChartProps) {
+  const [hiddenKeys, setHiddenKeys] = useState<Record<string, boolean>>({});
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+
+  const toggleSeries = (key: string) => {
+    setHiddenKeys((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const { yMin, yMax, xMin, xMax } = useMemo(() => {
+    const vals: number[] = [];
+    for (const pt of data) {
+      for (const s of ANGLE_SERIES) {
+        if (hiddenKeys[s.key]) continue;
+        const v = pt[s.key];
+        if (typeof v === "number" && Number.isFinite(v)) {
+          vals.push(v);
+        }
+      }
+    }
+
+    let minV = vals.length > 0 ? Math.min(...vals, 0) : -15;
+    let maxV = vals.length > 0 ? Math.max(...vals, 0) : 15;
+    if (maxV - minV < 10) {
+      const mid = (minV + maxV) / 2;
+      minV = mid - 6;
+      maxV = mid + 6;
+    } else {
+      const pad = (maxV - minV) * 0.12;
+      minV -= pad;
+      maxV += pad;
+    }
+
+    const t0 = data.length > 0 ? data[0].time : 0;
+    const t1 =
+      data.length > 1 ? data[data.length - 1].time : Math.max(t0 + 120, 120);
+
+    return {
+      yMin: minV,
+      yMax: maxV,
+      xMin: t0,
+      xMax: t1,
+    };
+  }, [data, hiddenKeys]);
+
+  const toX = (t: number) =>
+    PAD.left + ((t - xMin) / Math.max(1e-6, xMax - xMin)) * INNER_W;
+  const toY = (v: number) =>
+    PAD.top + (1 - (v - yMin) / Math.max(1e-6, yMax - yMin)) * INNER_H;
+
+  const activeHoverIdx =
+    hoverIdx !== null && data.length > 0
+      ? Math.min(hoverIdx, data.length - 1)
+      : null;
+  const hoveredPoint = activeHoverIdx !== null ? data[activeHoverIdx] : null;
+  const baselineY = PAD.top + INNER_H;
+
+  return (
+    <div className="bg-[#1e293b] border border-[#334155] rounded-[12px] p-4 flex flex-col gap-2">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h3 className="text-[14px] font-bold text-[#f1f5f9] flex items-center gap-2">
+            <span>眼球回転角・頭部回転角</span>
+            <span className="text-[10px] font-mono font-normal text-[#94a3b8]">
+              deg（頭部:実線 / 眼球:破線）
+            </span>
+          </h3>
+          <p className="text-[11px] text-[#94a3b8] mt-0.5">
+            特徴量の推移 / 直近120秒
+          </p>
+        </div>
+
+        <div className="flex flex-wrap gap-1 justify-end">
+          {ANGLE_SERIES.map((s) => {
+            const hidden = Boolean(hiddenKeys[s.key]);
+            return (
+              <button
+                key={s.key}
+                type="button"
+                onClick={() => toggleSeries(s.key)}
+                className={`px-1.5 py-0.5 rounded-[6px] text-[10px] font-medium border transition cursor-pointer inline-flex items-center gap-1.5 ${
+                  hidden
+                    ? "bg-[#172234] text-[#64748b] border-[#334155]"
+                    : "bg-[#172234] text-[#cbd5e1] border-[#475569]"
+                }`}
+              >
+                <svg width="14" height="6" viewBox="0 0 14 6" aria-hidden="true">
+                  <line
+                    x1="0"
+                    y1="3"
+                    x2="14"
+                    y2="3"
+                    stroke={hidden ? "#475569" : s.color}
+                    strokeWidth="2"
+                    strokeDasharray={s.isDashed ? "3 2" : undefined}
+                  />
+                </svg>
+                {s.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="relative w-full">
+        <svg
+          viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
+          className="w-full h-auto block select-none"
+          onMouseMove={(e) =>
+            setHoverIdx(
+              resolveHoverIndex(e, WIDTH, PAD.left, INNER_W, data.length)
+            )
+          }
+          onMouseLeave={() => setHoverIdx(null)}
+        >
+          {[0, 0.5, 1].map((frac) => {
+            const y = PAD.top + frac * INNER_H;
+            const val = yMax - frac * (yMax - yMin);
+            return (
+              <g key={frac}>
+                <line
+                  x1={PAD.left}
+                  y1={y}
+                  x2={WIDTH - PAD.right}
+                  y2={y}
+                  stroke="#334155"
+                  strokeOpacity={0.65}
+                />
+                <text
+                  x={PAD.left - 6}
+                  y={y + 3}
+                  textAnchor="end"
+                  className="fill-[#94a3b8] text-[10px] font-mono"
+                >
+                  {val.toFixed(0)}°
+                </text>
+              </g>
+            );
+          })}
+
+          {[0, 0.25, 0.5, 0.75, 1].map((frac) => {
+            const x = PAD.left + frac * INNER_W;
+            const tVal = xMin + frac * (xMax - xMin);
+            return (
+              <g key={frac}>
+                <line
+                  x1={x}
+                  y1={PAD.top}
+                  x2={x}
+                  y2={baselineY}
+                  stroke="#334155"
+                  strokeOpacity={0.35}
+                />
+                <text
+                  x={x}
+                  y={HEIGHT - 4}
+                  textAnchor={
+                    frac === 0 ? "start" : frac === 1 ? "end" : "middle"
+                  }
+                  className="fill-[#94a3b8] text-[9px] font-mono"
+                >
+                  {formatElapsedMmSs(tVal)}
+                </text>
+              </g>
+            );
+          })}
+
+          {/* 0 deg baseline */}
+          {yMin <= 0 && yMax >= 0 && (
+            <line
+              x1={PAD.left}
+              y1={toY(0)}
+              x2={WIDTH - PAD.right}
+              y2={toY(0)}
+              stroke="#64748b"
+              strokeWidth={1}
+              strokeDasharray="4 4"
+            />
+          )}
+
+          {ANGLE_SERIES.map((s) => {
+            if (hiddenKeys[s.key] || data.length === 0) return null;
+            const pts = data
+              .map((pt) => {
+                const v = pt[s.key];
+                if (typeof v !== "number" || !Number.isFinite(v)) return null;
+                return `${toX(pt.time).toFixed(1)},${toY(v).toFixed(1)}`;
+              })
+              .filter((p): p is string => p !== null);
+
+            if (pts.length === 0) return null;
+            return (
+              <polyline
+                key={s.key}
+                fill="none"
+                stroke={s.color}
+                strokeWidth={1.7}
+                strokeDasharray={s.isDashed ? "5 3" : undefined}
+                strokeLinejoin="round"
+                points={pts.join(" ")}
+              />
+            );
+          })}
+
+          {hoveredPoint && (
+            <line
+              x1={toX(hoveredPoint.time)}
+              y1={PAD.top}
+              x2={toX(hoveredPoint.time)}
+              y2={baselineY}
+              stroke="#cbd5e1"
+              strokeWidth={1}
+              strokeDasharray="2 2"
+            />
+          )}
+        </svg>
+
+        {hoveredPoint && (
+          <div
+            className="pointer-events-none absolute top-1 z-20 -translate-x-1/2 rounded-[8px] border border-[#475569] bg-[#0f172a]/95 px-2.5 py-1.5 text-[10px] font-mono tabular-nums text-[#f1f5f9] shadow-xl whitespace-nowrap"
+            style={{
+              left: `${clampTooltipLeftPct(toX(hoveredPoint.time), WIDTH)}%`,
+            }}
+          >
+            <div className="text-[#cbd5e1] font-semibold mb-0.5">
+              {formatElapsedMmSs(hoveredPoint.time)}
+            </div>
+            <div className="grid grid-cols-2 gap-x-3 gap-y-0.5">
+              {ANGLE_SERIES.filter((s) => !hiddenKeys[s.key]).map((s) => {
+                const v = hoveredPoint[s.key];
+                return (
+                  <span key={s.key} style={{ color: s.color }}>
+                    {s.label}: {typeof v === "number" ? `${v.toFixed(1)}°` : "-"}
+                  </span>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {data.length === 0 && (
+          <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+            <span className="text-xs text-[#94a3b8]">
+              15秒ウォームアップ後に描画を開始します
+            </span>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

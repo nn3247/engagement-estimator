@@ -69,7 +69,7 @@ sequenceDiagram
 
     User->>FE: アクセス / 参加用QRコード読み取り (またはパスワード入力)
     FE->>FE: クレデンシャル検証 (Next.js API Route)
-    FE->>FE: 利用規約・プライバシーポリシー表示 & 同意確認
+    FE->>FE: プライバシーポリシー表示 (同意チェック) & 手順案内確認
     FE->>Auth: 匿名サインインリクエスト (signInAnonymously)
     Auth-->>FE: UID & Firebase IDトークン (JWT) 発行
     FE->>WS: WebSocket 接続 (wss://.../ws/infer?token=IDトークン)
@@ -126,11 +126,11 @@ sequenceDiagram
    > [!WARNING]
    > **実装上の注意事項（カメラ競合エラー）**:
    > QRコード読み取りに使用するカメラ処理（`html5-qrcode`）と、その後の推論画面で使用する MediaPipe 用カメラ取得（`getUserMedia`）が競合し、カメラ起動エラーやストリーム取得失敗が発生しやすい点に注意すること。遷移前にスキャナ停止（`scanner.stop()`）および全 `MediaStreamTrack.stop()` による完全なカメラ解放を確実に行うこと（`data_collect/app/components/QrScanner.tsx` 参照）。
-2. **利用規約・プライバシーポリシー確認画面（同意取得 & 事前ウォームアップ）**:
-   - QRコード／パスワード認証の完了後、推論画面へ遷移する前に `data_collect`（`ConcentrationApp.tsx`, `api/content/route.ts`）と同様に **利用規約（`terms.md`）およびプライバシーポリシー（`privacy.md`）**（必要に応じ手順・同意書）を表示する。
-   - 認証時に取得したクレデンシャルを `x-experiment-password` ヘッダに付与して Next.js API Route（`/api/content?file=terms` 等）から Markdown コンテンツを取得・描画（`react-markdown`）する。
-   - **事前ウォームアップ（コールドスタート対策）**: 通常運用時（Cloud Run `min-instances=0`）のコールドスタート遅延を吸収するため、本画面を表示したタイミングでバックエンドの `GET /health` へ事前ウォームアップリクエストを送信し、ユーザーが規約同意および5秒キャリブレーションを行う間にコンテナ起動を完了させる。
-   - ユーザーが利用規約・プライバシーポリシーの双方にチェックボックス等で同意した後にのみ、推論画面（カメラ起動・WebSocket 接続）へ進める制御とする。
+2. **プライバシーポリシー確認画面（同意取得 & 事前ウォームアップ）**:
+   - QRコード／パスワード認証の完了後、推論画面へ遷移する前に `data_collect`（`ConcentrationApp.tsx`, `api/content/route.ts`）と同様に **プライバシーポリシー（`privacy.md`）および手順案内（`introduction.md`）** を表示する（`terms.md`・`informed_consent.md` は使用せず2ファイル構成に縮小する）。
+   - 認証時に取得したクレデンシャルを `x-experiment-password` ヘッダに付与して Next.js API Route（`/api/content?file=privacy` 等）から Markdown コンテンツを取得・描画（`react-markdown`）する。
+   - **事前ウォームアップ（コールドスタート対策）**: 通常運用時（Cloud Run `min-instances=0`）のコールドスタート遅延を吸収するため、本画面を表示したタイミングでバックエンドの `GET /health` へ事前ウォームアップリクエストを送信し、ユーザーがポリシー確認・同意および5秒キャリブレーションを行う間にコンテナ起動を完了させる。
+   - ユーザーがプライバシーポリシーにチェックボックスで同意した後にのみ、推論画面（カメラ起動・WebSocket 接続）へ進める制御とする。
 3. **映像取得とMediaPipe抽出・カメラ ON/OFF 制御**:
    - Webカメラ映像を Canvas へ描画し、`TARGET_FPS = 25`（40ms間隔）でフレーム処理を行う。
    - **カメラ ON/OFF 切り替え**: UI 上の操作ボタンにより、ユーザーがいつでもカメラのオン／オフを切り替えられること。
@@ -155,10 +155,11 @@ sequenceDiagram
    - 一時的なネットワーク断発生時は、指数バックオフによる自動再接続を試みる。
 7. **推論結果の可視化・画面構成（[`design.md`](./design.md) 準拠）**:
    - サーバーから返却された集中度スコア（0.0〜1.0）、推定状態（集中 / 非集中、閾値 `0.5175`）、平滑化心拍数（BPM）、視覚系前処理特徴量（EAR・眼球回転角・頭部回転角）、信号品質・警告をリアルタイムに表示する。
-   - **モニタリングダッシュボード画面（2カラム構成）**: 左にカメラ画面、右に「EAR・眼球回転角・頭部回転角」「心拍数（BPM）」「集中度スコア」の3種の時系列グラフを縦3段で配置し、直近60〜120秒分のグラフ履歴を表示する。
+   - **モニタリングダッシュボード画面（PC向け2カラム固定構成）**: 左カラム上段にカメラ画面・左カラム下段に「集中度スコア」の時系列グラフと注意事項を配置し、右カラム縦3段に「EAR」「眼球回転角・頭部回転角」「心拍数（BPM）」の時系列グラフを配置して直近 **120秒分（固定）** の履歴を表示する。ヘッダーには接続状態・シグナル品質（顔トラッキング・rPPG・経過時間）・CSV出力ボタンを備え、UIデザインは Figma 参照構成、機能面は [`design.md`](./design.md) に準拠する。
+   - **セッション再開と CSV 自動保存**: `停止` 後に再度測定開始を押下した際、前回セッションの未保存検証ログがある場合は確認ダイアログ（「前回データを自動保存して新規開始しますか？」）を表示し、OK 時にリセット直前で停止・一時停止区間をカットした CSV を自動ダウンロードしたうえで、グラフ履歴および検証ログを初期化して新規測定を開始する。
 8. **検証モード（推論ログ一時保持・手動ローカルエクスポート機能）**:
    - サーバー側にはデータを永続保存しない（6.2節のプライバシー要件を維持）一方、未知タスク（難解講義動画やテトリス等）での精度検証を容易にするため、ブラウザのメモリ上にセッション中の全 `prediction` 履歴（時刻、`concentration_score`, `visual_score`, `vital_score`, `bpm`, 各特徴量、`inference_mode`）を一時保持する。
-   - **自動ダウンロードは行わず**、UI上に配置する **「検証ログ出力ボタン」による手動操作時のみ**、**CSV ファイル（形式固定）** としてローカルダウンロードを実行する（5分タイムアウト等で WebSocket が切断された場合も、ブラウザ上の履歴は保持し手動ダウンロード可能とする）。
+   - 5分タイムアウト等で WebSocket が自動切断された場合も**自動ダウンロードは行わず**ブラウザ上の履歴を保持し、UI上に配置する **「検証ログ出力ボタン」による手動操作時** または上記 **停止後の再測定開始確認ダイアログで OK した場合** に、**CSV ファイル（形式固定）** としてローカルダウンロードを実行する。
    - 出力カラム：`time`, `inference_mode`, `concentration_score`, `is_concentrated`, `threshold`, `visual_score`, `vital_score`, `bpm`, `valid_frame_ratio`, `ear_ratio`, `head_pitch_diff`, `head_yaw_diff`, `head_roll_diff`, `gaze_v_deg_diff`, `gaze_h_deg_diff`, `inference_ms`（`null` 値は空欄として出力）。
 
 ### 3.2 サーバー側要件（Google Cloud Run）
@@ -192,7 +193,7 @@ sequenceDiagram
 
 1. **欠損値・スパイク除去・顔未検出時の状態リセット**:
    - 顔未検出フレーム（`null` / 全0 / NaN）のマスク処理および線形補間。
-   - 連続欠損が許容閾値（例: ウィンドウ内の50%以上等）を超えた場合は推論をスキップし、クライアントへ `warning`（`LOW_FACE_DETECTION_RATE`）を返却する。
+   - 連続欠損が許容閾値（`max_nan_ratio = 0.1`：ウィンドウ内の欠損10%超／顔検出率90%未満）を超えた場合は推論をスキップし、クライアントへ `warning`（`LOW_FACE_DETECTION_RATE`）を返却する。
    - **EMA 状態リセット**: カメラ ON 状態でのユーザーの離席等により顔未検出状態が一定時間（例: 5秒以上）連続した場合、復帰直後に古い履歴を引きずらないよう **EMA 状態変数（`p_vis_ema`, `p_vit_ema`, `p_meta_ema`）をリセット**する（または欠損区間中は EMA 更新をスキップする）。なお、ユーザー操作による明示的なカメラ OFF（`pause`）時はリセットせず保持する。
 2. **50Hz 等間隔リサンプリング**:
    - クライアントから送信される不均一タイムスタンプ（~25Hz、マイクロバッチ到着時はタイムスタンプ昇順ソート済み）に対し、一時停止区間を除外したアクティブ経過時間軸上で PCHIP 補間により `50.0 Hz`（20ms間隔）へリサンプリングする。
@@ -218,7 +219,7 @@ sequenceDiagram
 再学習・追加学習は一切行わず、Cloud Run コンテナ起動時（FastAPI `lifespan`）に `learning/models/15s/production_p7a/` 配下のパラメータ固定済みモデル群をメモリへプリロードし、リクエスト毎のファイルI/Oを排除する。
 
 - **配置するパラメータ固定済みモデル構成（`production_p7a` / `15s` 窓）**:
-  - **Visual専用 TS2Vec（ONNX化）**: `ts2vec_model_visual_15s.onnx`（`ts2vec_model_visual_15s.pt` から事前変換。視覚 6ch → 32d を `onnxruntime` で軽量・高速推論）。※**Vital 側の TS2Vec 埋め込み生成は行わない（軽量化仕様）**。
+  - **Visual専用 TS2Vec（ONNX化済み）**: `ts2vec_model_visual_15s.onnx`（`ts2vec_model_visual_15s.pt` から事前変換・PyTorch版との出力一致検証済み。視覚 6ch → 32d を `onnxruntime` で軽量・高速推論）。※**Vital 側の TS2Vec 埋め込み生成は行わない（軽量化仕様）**。
   - **Visual専用 教師あり PLS**: `pls_model.joblib`（Visual 32d → `vis_pls_1..3` 3d）。※Vital 側の PLS も使用しない。
   - **Visual Base Model（木モデル）**: `base_visual_rf.joblib`（Random Forest、19次元入力：`vis_pls_1..3` ＋ 視覚統計量 16d）。
   - **Vital Base Model（木モデル）**: `base_vital_xgb.joblib`（XGBoost、厳選 7次元入力：`hrv_mean_pp`, `hrv_sdnn`, `hrv_rmssd`, `bpm_base_mean`, `hrv_mean_pp_abs`, `hrv_sdnn_abs`, `hrv_rmssd_abs`）。
@@ -374,7 +375,7 @@ sequenceDiagram
 
 ### 5.1 ホスティング分離と Cloud Run 1コンテナ構成
 - **フロントエンド / バックエンドの分離**:
-  - **フロントエンド（`inference_system/frontend`）**: Next.js / React / TypeScript / Tailwind CSS で構築し、**Vercel** にホスティングする（長時間の WebSocket 維持や重い Python 推論ライブラリがエッジ/サーバーレス関数の制約に合わないため分離）。
+  - **フロントエンド（`inference_system/frontend`）**: Next.js / React / TypeScript / Tailwind CSS で構築し、**新規の Vercel プロジェクト**（既存の `data_collect` 用プロジェクト [../.vercel/repo.json](../.vercel/repo.json) とは分離し、Root Directory = `inference_system/frontend` を設定）にホスティングする（長時間の WebSocket 維持や重い Python 推論ライブラリがエッジ/サーバーレス関数の制約に合わないため分離）。なお、本番の Firebase Auth（匿名認証・合言葉認証）は既存の `data_collect` 用 Firebase プロジェクトを共用する。
   - **バックエンド（`inference_system/backend`）**: **「FastAPI ＋ リアルタイム前処理（`preprocess`） ＋ 固定済みモデル推論（`learning`）」を 1 つの Docker コンテナに統合**し、**Google Cloud Run** 上で稼働させる。
 - **コンテナ・ランタイム構成**:
   - 既存のルート [`Dockerfile`](../Dockerfile)（Python 3.13 + `uv` マルチステージビルド、非rootユーザー `appuser`、`$PORT=8080` リスニング）をベースに推論サーバー用へ拡張する。
@@ -395,12 +396,12 @@ sequenceDiagram
 - **ビルド・デプロイ方式（Artifact Registry 経由）**:
   - Docker レイヤーキャッシュを最大限に活かすため、ローカル（`--platform linux/amd64`）でビルドして **Google Cloud Artifact Registry へプッシュし、イメージ指定で Cloud Run へデプロイする方式**を採用する。
   - `Dockerfile` の `COPY` 順序はキャッシュ効率を高めるため、変更頻度の低い順に以下の通り構成する：
-    1. **依存ライブラリ**（`pyproject.toml`, `uv.lock` のインストール層）
+    1. **依存ライブラリ**（`inference_system/backend/requirements.txt` のインストール層。※前処理モジュール `preprocess/` 用に必須の `pandas` を含む推論専用パッケージのみ）
     2. **固定済みモデルファイル**（Visual TS2Vec `.onnx`, PLS, `base_visual_rf`, `base_vital_xgb`, `meta_logreg_4feat`, `model_manifest.json`）
     3. **推論アプリケーションコード**（FastAPI アプリ・リアルタイム前処理コード）
 - **推論専用イメージの軽量化（PyTorch 除外・ONNX 採用）**:
-  - 学習・可視化・画像処理用の重いライブラリ（`matplotlib`, `seaborn`, `opencv`, `mediapipe`, `pandas` 等）および生データ・ノートブックは `.dockerignore` と推論専用依存関係定義によりコンテナから除外する。
-  - **TS2Vec の ONNX 化採用**: 固定済み Visual TS2Vec モデルを事前に `.onnx` へ変換して同梱することで、コンテナから PyTorch 自体を完全に除外し、`onnxruntime` のみを搭載してイメージサイズ削減・コールドスタート短縮・CPU 推論高速化を実現する。
+  - 学習・可視化・画像処理用の重いライブラリ（`matplotlib`, `seaborn`, `opencv`, `mediapipe` 等）および生データ・ノートブックは `.dockerignore` と推論専用依存関係定義によりコンテナから除外する（前処理モジュール `preprocess/` がランタイムで参照する `pandas` 等の必須最小限の依存パッケージのみ保持する）。
+  - **TS2Vec の ONNX 化採用**: 固定済み Visual TS2Vec モデルは事前に `ts2vec_model_visual_15s.onnx` へ変換・検証済みであり、これを同梱することでコンテナから PyTorch 自体を完全に除外し、`onnxruntime` のみを搭載してイメージサイズ削減・コールドスタート短縮・CPU 推論高速化を実現する。
 
 ---
 
@@ -439,16 +440,23 @@ inference_system/
 │   │   ├── preprocessor.py   # リアルタイム前処理 (preprocess/ 準拠)
 │   │   ├── predictor.py      # 固定済みモデルロード & 推論実行 (learning/ 準拠)
 │   │   └── schemas.py        # Pydantic WebSocket メッセージ型定義
+│   ├── tests/
+│   │   ├── test_preprocessor_equivalence.py  # 既存バッチ前処理との等価性テスト
+│   │   ├── test_predictor_and_session.py     # 推論エンジン・セッション制御テスト
+│   │   └── test_ws_server.py                 # FastAPI /health & /ws/infer 結合テスト
 │   ├── config.yaml           # 推論設定 (使用ウィンドウ長、モデルパス、閾値等)
+│   ├── requirements.txt      # 推論専用軽量依存関係 (PyTorch 除外)
 │   └── Dockerfile            # Cloud Run デプロイ用コンテナ定義
 └── frontend/                 # クライアント (Vercel: Next.js / React / TS / Tailwind CSS)
-    ├── content/              # 利用規約・プライバシーポリシー等 (terms.md, privacy.md)
+    ├── content/              # プライバシーポリシー・手順案内 (privacy.md, introduction.md のみ使用)
     ├── app/
     │   ├── api/content/      # クレデンシャル検証 & Markdown取得 API Route
     │   ├── page.tsx          # 初期ログイン画面 (QRコード読み取り / パスワード入力)
-    │   ├── InferenceApp.tsx  # 同意画面 & 全体状態管理 (グラフ履歴保持)
+    │   ├── InferenceApp.tsx  # プライバシーポリシー同意・手順案内画面 & GET /health 事前ウォームアップ制御
+    │   ├── types.ts          # 送受信メッセージ & ログ型定義
     │   ├── hooks/            # useWebcam, useFaceLandmarker, useFirebaseAuth, useInferenceSession
-    │   ├── lib/              # landmarks.ts, rppg.ts, firebase.ts
+    │   ├── lib/              # landmarks.ts, rppg.ts, firebase.ts, csvExport.ts, backendUrls.ts
     │   └── components/       # QrScanner, HeaderBar, CameraPreview, MonitoringDashboard, charts/*
+    ├── .env.example          # フロントエンド環境変数テンプレート
     └── package.json
 ```

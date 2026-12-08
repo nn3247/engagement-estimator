@@ -1,0 +1,394 @@
+// ============================================================
+// components/CameraPreview.tsx
+// 左カラム上段: 16:9 Webカメラ映像・HUD・操作バー([カメラ起動・測定開始]/[停止]/[再開])・確認ダイアログ
+// ============================================================
+
+"use client";
+
+import React, { useState } from "react";
+import type { SessionPhase, WsPredictionMessage } from "../types";
+import { formatElapsedMmSs } from "./charts/chartUtils";
+
+interface CameraPreviewProps {
+  videoRef: React.RefObject<HTMLVideoElement | null>;
+  canvasRef: React.RefObject<HTMLCanvasElement | null>;
+  phase: SessionPhase;
+  isModelReady: boolean;
+  isCameraPaused: boolean;
+  pauseRemainingSec: number;
+  isFaceDetected: boolean;
+  calibrationRemainingSec: number;
+  warmupElapsedSec: number;
+  warmupRequiredSec: number;
+  latestPrediction: WsPredictionMessage | null;
+  logCount: number;
+  cameraError: string | null;
+  serverWarning: string | null;
+  errorMessage: string | null;
+  onStartFresh: () => void;
+  onRestartWithAutoExport: () => void;
+  onPauseStop: () => void;
+  onResume: () => void;
+}
+
+export default function CameraPreview({
+  videoRef,
+  canvasRef,
+  phase,
+  isModelReady,
+  isCameraPaused,
+  pauseRemainingSec,
+  isFaceDetected,
+  calibrationRemainingSec,
+  warmupElapsedSec,
+  warmupRequiredSec,
+  latestPrediction,
+  logCount,
+  cameraError,
+  serverWarning,
+  errorMessage,
+  onStartFresh,
+  onRestartWithAutoExport,
+  onPauseStop,
+  onResume,
+}: CameraPreviewProps) {
+  const [confirmRestartOpen, setConfirmRestartOpen] = useState(false);
+
+  const isRunning =
+    phase === "connecting" ||
+    phase === "calibrating" ||
+    phase === "warmup" ||
+    phase === "visual_only" ||
+    phase === "full_fusion" ||
+    phase === "reconnecting";
+  const isPaused = phase === "paused";
+  const isStreaming =
+    phase === "warmup" || phase === "visual_only" || phase === "full_fusion";
+  const warmupPct = Math.min(
+    100,
+    Math.max(0, (warmupElapsedSec / Math.max(1, warmupRequiredSec)) * 100)
+  );
+
+  const stageStep =
+    phase === "full_fusion"
+      ? 3
+      : phase === "visual_only"
+        ? 2
+        : phase === "warmup" || phase === "calibrating"
+          ? 1
+          : 0;
+
+  const handleStartClick = () => {
+    if (logCount > 0) {
+      setConfirmRestartOpen(true);
+      return;
+    }
+    onStartFresh();
+  };
+
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-[16px] font-bold text-[#f1f5f9]">
+          カメラ映像（リアルタイム計測）
+        </h2>
+
+        {/* Compact stage progress & latency */}
+        <div className="flex items-center gap-2 text-[11px]">
+          <div className="hidden sm:flex items-center gap-1">
+            <span
+              className={`px-1.5 py-0.5 rounded font-medium ${
+                stageStep === 1
+                  ? "bg-amber-500/20 text-amber-300 border border-amber-500/40"
+                  : stageStep > 1
+                    ? "text-[#cbd5e1]"
+                    : "text-[#64748b]"
+              }`}
+            >
+              0〜15s
+            </span>
+            <span className="text-[#475569]">→</span>
+            <span
+              className={`px-1.5 py-0.5 rounded font-medium ${
+                stageStep === 2
+                  ? "bg-[#123c49] text-[#22d3ee] border border-[#22d3ee]/40"
+                  : stageStep > 2
+                    ? "text-[#cbd5e1]"
+                    : "text-[#64748b]"
+              }`}
+            >
+              15〜45s Visual
+            </span>
+            <span className="text-[#475569]">→</span>
+            <span
+              className={`px-1.5 py-0.5 rounded font-medium ${
+                stageStep === 3
+                  ? "bg-[#12352f] text-[#6ee7b7] border border-[#16463d]"
+                  : "text-[#64748b]"
+              }`}
+            >
+              45s〜 Full
+            </span>
+          </div>
+          <span className="font-mono tabular-nums text-[#94a3b8]">
+            {latestPrediction
+              ? `${latestPrediction.inference_ms.toFixed(1)} ms`
+              : "--.- ms"}
+          </span>
+        </div>
+      </div>
+
+      {/* Preview frame + integrated bottom control bar (Figma layout) */}
+      <div className="rounded-[8px] overflow-hidden border border-[#334155] bg-[#0f172a]">
+        <div className="relative w-full aspect-video bg-black overflow-hidden">
+          <video
+            ref={videoRef}
+            autoPlay
+            playsInline
+            muted
+            className="absolute inset-0 w-full h-full object-cover -scale-x-100"
+          />
+          <canvas ref={canvasRef} className="hidden" aria-hidden="true" />
+
+          {/* Top-left Telemetry HUD */}
+          {(phase === "calibrating" || isStreaming) && !isCameraPaused && (
+            <div className="absolute top-3 left-3 z-20 flex items-center gap-2 pointer-events-none">
+              <span className="px-2.5 py-1 rounded-[6px] bg-[#0f172a]/90 border border-[#334155] text-[11px] font-mono text-[#f1f5f9] inline-flex items-center gap-1.5">
+                <span className="w-1.5 h-1.5 rounded-full bg-rose-500 animate-pulse" />
+                25 FPS
+              </span>
+              <span
+                className={`px-2.5 py-1 rounded-[6px] bg-[#0f172a]/90 border text-[11px] font-medium inline-flex items-center gap-1.5 ${
+                  isFaceDetected
+                    ? "border-[#16463d] text-[#6ee7b7]"
+                    : "border-[#b83c4c] text-[#fda4af]"
+                }`}
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    isFaceDetected ? "bg-[#6ee7b7]" : "bg-[#fda4af]"
+                  }`}
+                />
+                {isFaceDetected ? "顔認識 OK" : "顔未検出"}
+              </span>
+            </div>
+          )}
+
+          {/* Idle / Error placeholder */}
+          {!isRunning && !isPaused && (
+            <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#0f172a]/90 text-center p-6">
+              <div className="w-11 h-11 rounded-[10px] bg-[#123c49] border border-[#22d3ee]/30 flex items-center justify-center text-[#22d3ee] mb-3">
+                <svg
+                  className="w-6 h-6"
+                  fill="none"
+                  viewBox="0 0 24 24"
+                  stroke="currentColor"
+                  strokeWidth={1.7}
+                  aria-hidden="true"
+                >
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    d="M15.75 10.5l4.72-4.72a.75.75 0 011.28.53v11.38a.75.75 0 01-1.28.53l-4.72-4.72M4.5 18.75h9a2.25 2.25 0 002.25-2.25v-9a2.25 2.25 0 00-2.25-2.25h-9A2.25 2.25 0 002.25 7.5v9a2.25 2.25 0 002.25 2.25z"
+                  />
+                </svg>
+              </div>
+              <p className="text-sm sm:text-base font-semibold text-[#f1f5f9]">
+                下の「カメラ起動・測定開始」を押してください
+              </p>
+              <p className="text-xs text-[#94a3b8] mt-1.5 max-w-md">
+                映像そのものはサーバーへ送信されず、ブラウザ上で抽出したランドマーク座標と頬ROI平均RGBのみを送信します
+              </p>
+            </div>
+          )}
+
+          {/* Paused placeholder */}
+          {isPaused && (
+            <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#0f172a]/95 text-center p-6 z-20">
+              <span className="px-3 py-1 rounded-full bg-orange-500/15 border border-orange-500/30 text-orange-300 text-xs font-semibold mb-3">
+                STOPPED / 状態保持中
+              </span>
+              <p className="text-lg font-bold text-[#f1f5f9]">
+                停止中（カメラOFF）
+              </p>
+              <p className="text-xs text-[#94a3b8] mt-2 max-w-md leading-relaxed">
+                リングバッファ・Welford標準化・EMA履歴は最大5分間保持されます（残り{" "}
+                {formatElapsedMmSs(pauseRemainingSec)}）。下の「再開」で継続、または「カメラ起動・測定開始」で新規測定を開始できます。
+              </p>
+            </div>
+          )}
+
+          {/* Calibrating overlay (5s) */}
+          {phase === "calibrating" && (
+            <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-[#0f172a]/70 backdrop-blur-[2px] p-4">
+              <span className="px-2.5 py-0.5 rounded-full bg-[#123c49] border border-[#22d3ee]/40 text-[#22d3ee] text-[11px] font-semibold">
+                STEP 1 / キャリブレーション
+              </span>
+              <p className="text-lg font-bold text-[#f1f5f9] text-center">
+                正面キャリブレーション中
+              </p>
+              <p className="text-xs text-[#cbd5e1] text-center">
+                画面中央を自然に見つめてください（瞬きは構いません）
+              </p>
+              <div className="w-56 h-2.5 bg-[#172234] rounded-full overflow-hidden border border-[#334155]">
+                <div
+                  className="h-full bg-[#22d3ee] transition-all duration-100"
+                  style={{
+                    width: `${Math.min(
+                      100,
+                      Math.max(0, ((5 - calibrationRemainingSec) / 5) * 100)
+                    )}%`,
+                  }}
+                />
+              </div>
+              <p className="text-sm font-mono tabular-nums text-[#22d3ee]">
+                残り {Math.ceil(calibrationRemainingSec)} 秒
+              </p>
+            </div>
+          )}
+
+          {/* Warmup progress overlay (0-15s) */}
+          {phase === "warmup" && (
+            <div className="absolute bottom-3 left-3 right-3 z-20 bg-[#0f172a]/90 border border-[#334155] rounded-[8px] p-2.5">
+              <div className="flex items-center justify-between text-xs text-[#f1f5f9] mb-1.5">
+                <span className="font-medium">
+                  初期ウィンドウ蓄積中（15秒で暫定推論を開始）
+                </span>
+                <span className="font-mono tabular-nums text-[#22d3ee]">
+                  {warmupElapsedSec.toFixed(1)}s / {warmupRequiredSec.toFixed(0)}s
+                </span>
+              </div>
+              <div className="w-full h-1.5 bg-[#334155] rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-[#22d3ee] transition-all duration-150"
+                  style={{ width: `${warmupPct}%` }}
+                />
+              </div>
+            </div>
+          )}
+
+          {/* Face not detected warning overlay */}
+          {(phase === "calibrating" || isStreaming) &&
+            !isCameraPaused &&
+            !isFaceDetected && (
+              <div className="absolute inset-0 z-30 pointer-events-none flex items-center justify-center bg-[#b83c4c]/25 backdrop-blur-[1px]">
+                <div className="bg-[#b83c4c] text-white px-5 py-3 rounded-[10px] text-center shadow-2xl border border-rose-400/50">
+                  <p className="font-bold text-sm">顔が検出されていません</p>
+                  <p className="text-xs mt-1 text-rose-100">
+                    カメラ正面に顔を向けてください（5秒超の未検出で平滑化履歴をリセット）
+                  </p>
+                </div>
+              </div>
+            )}
+        </div>
+
+        {/* Bottom control bar (Figma #172234 strip + design.md stop/resume/restart flow) */}
+        <div className="bg-[#172234] px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 border-t border-[#334155]/70">
+          <div className="flex flex-wrap items-center gap-2.5">
+            {!isRunning && !isPaused && (
+              <button
+                type="button"
+                onClick={handleStartClick}
+                disabled={!isModelReady}
+                className="h-[36px] px-4 rounded-[7px] text-[13px] font-medium bg-[#0284c7] hover:bg-[#0369a1] text-white disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer inline-flex items-center gap-2"
+              >
+                {isModelReady ? "カメラ起動・測定開始" : "MediaPipe準備中..."}
+              </button>
+            )}
+
+            {isRunning && (
+              <button
+                type="button"
+                onClick={onPauseStop}
+                className="h-[36px] px-4 rounded-[7px] text-[13px] font-medium bg-[#b83c4c] hover:bg-[#a13241] text-white transition cursor-pointer inline-flex items-center gap-2"
+              >
+                <span className="w-[10px] h-[10px] rounded-[2px] bg-white inline-block" />
+                停止
+              </button>
+            )}
+
+            {isPaused && (
+              <>
+                <button
+                  type="button"
+                  onClick={onResume}
+                  className="h-[36px] px-4 rounded-[7px] text-[13px] font-medium bg-[#16463d] hover:bg-[#1b5a4e] text-[#6ee7b7] border border-[#6ee7b7]/30 transition cursor-pointer inline-flex items-center gap-2"
+                >
+                  <span
+                    className="w-0 h-0 border-y-[5px] border-y-transparent border-l-[8px] border-l-[#6ee7b7] inline-block"
+                    aria-hidden="true"
+                  />
+                  再開
+                </button>
+                <button
+                  type="button"
+                  onClick={handleStartClick}
+                  disabled={!isModelReady}
+                  className="h-[36px] px-4 rounded-[7px] text-[13px] font-medium bg-[#1e293b] hover:bg-[#334155] text-[#cbd5e1] border border-[#475569] disabled:opacity-40 transition cursor-pointer"
+                >
+                  カメラ起動・測定開始
+                </button>
+              </>
+            )}
+          </div>
+
+          <span className="text-[11px] font-mono tabular-nums text-[#94a3b8]">
+            {isPaused
+              ? `保持残り ${formatElapsedMmSs(pauseRemainingSec)}`
+              : isRunning
+                ? "WS 接続維持中"
+                : "待機中"}
+          </span>
+        </div>
+      </div>
+
+      {(cameraError || serverWarning || errorMessage) && (
+        <div className="rounded-[8px] border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+          {errorMessage || cameraError || serverWarning}
+        </div>
+      )}
+
+      {/* Confirmation dialog before starting new measurement with unsaved logs */}
+      {confirmRestartOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-[2px] p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="restart-confirm-title"
+        >
+          <div className="w-full max-w-md bg-[#1e293b] border border-[#475569] rounded-[12px] p-5 shadow-2xl space-y-3">
+            <h3
+              id="restart-confirm-title"
+              className="text-base font-bold text-[#f1f5f9]"
+            >
+              前回データを自動保存して新規開始しますか？
+            </h3>
+            <p className="text-xs text-[#cbd5e1] leading-relaxed">
+              未保存の検証ログが <span className="font-mono font-semibold text-[#6ee7b7]">{logCount}件</span> 残っています。
+              「自動保存して新規開始」を押すと、停止・一時停止区間を除外した CSV を自動ダウンロードした後、グラフ履歴と検証ログをリセットして新しい測定を開始します。
+            </p>
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setConfirmRestartOpen(false)}
+                className="h-[36px] px-4 rounded-[7px] text-[13px] font-medium bg-[#172234] hover:bg-[#334155] text-[#cbd5e1] border border-[#475569] transition cursor-pointer"
+              >
+                キャンセル
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmRestartOpen(false);
+                  onRestartWithAutoExport();
+                }}
+                className="h-[36px] px-4 rounded-[7px] text-[13px] font-medium bg-[#0284c7] hover:bg-[#0369a1] text-white transition cursor-pointer"
+              >
+                自動保存して新規開始
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
