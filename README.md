@@ -6,7 +6,7 @@
 
 ## 主要な技術スタック
 
-### フロントエンド(`data_collect`, `evaluation_system`)
+### フロントエンド
 
 ![Next.js](https://img.shields.io/badge/Next.js-000000?style=flat-square&logo=next.js&logoColor=white)
 ![React](https://img.shields.io/badge/React-20232A?style=flat-square&logo=react&logoColor=61DAFB)
@@ -14,7 +14,7 @@
 ![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-06B6D4?style=flat-square&logo=tailwindcss&logoColor=white)
 ![Unity](https://img.shields.io/badge/Unity-100000?style=flat-square&logo=unity&logoColor=white)
 
-### バックエンド・生体信号解析パイプライン (`preprocess`, `validation`)
+### バックエンド・生体信号解析パイプライン
 
 ![Python](https://img.shields.io/badge/Python-3776AB?style=flat-square&logo=python&logoColor=white)
 ![uv](https://img.shields.io/badge/uv-DE5FE9?style=flat-square&logo=astral&logoColor=white)
@@ -25,7 +25,7 @@
 ![MediaPipe](https://img.shields.io/badge/MediaPipe-007FFF?style=flat-square&logo=google&logoColor=white)
 ![NeuroKit2](https://img.shields.io/badge/NeuroKit2-8A2BE2?style=flat-square)
 
-### 機械学習・深層学習モデル(`learning`)
+### 機械学習・深層学習モデル
 
 ![PyTorch](https://img.shields.io/badge/PyTorch-EE4C2C?style=flat-square&logo=pytorch&logoColor=white)
 ![scikit-learn](https://img.shields.io/badge/scikit--learn-F7931E?style=flat-square&logo=scikitlearn&logoColor=white)
