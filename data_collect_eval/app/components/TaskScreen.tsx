@@ -5,7 +5,7 @@
 
 "use client";
 
-import React, { useRef } from "react";
+import React, { useRef, useState } from "react";
 import { useFaceLandmarker } from "../hooks/useFaceLandmarker";
 import { useWebcam }         from "../hooks/useWebcam";
 import { useMeasurement }    from "../hooks/useMeasurement";
@@ -31,6 +31,7 @@ export default function TaskScreen({
   const measureVideoRef = useRef<HTMLVideoElement>(null);
   const endVideoRef     = useRef<HTMLVideoElement>(null);
   const containerRef    = useRef<HTMLDivElement>(null);
+  const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "error">("idle");
 
   // ── モデル初期化・カメラ起動・計測ループ ──────────────────
   const { faceLandmarkerRef, isReady, error: modelError } = useFaceLandmarker();
@@ -41,6 +42,8 @@ export default function TaskScreen({
     isFaceDetected,
     calibrationTime,
     status,
+    completedSubjectId,
+    surveyUrl,
     startLoop,
     startMeasurement,
     handleVideoEnd,
@@ -65,7 +68,41 @@ export default function TaskScreen({
   const handleStartCamera = () => startCamera(startLoop);
 
   const handleStartMeasurement = () => {
+    setCopyStatus("idle");
     startMeasurement();
+  };
+
+  const handleCopyAndOpenSurvey = async () => {
+    if (!completedSubjectId || !surveyUrl) return;
+
+    let copied = false;
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(completedSubjectId);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+
+    if (!copied) {
+      try {
+        const textarea = document.createElement("textarea");
+        textarea.value = completedSubjectId;
+        textarea.style.position = "fixed";
+        textarea.style.opacity = "0";
+        document.body.appendChild(textarea);
+        textarea.focus();
+        textarea.select();
+        copied = document.execCommand("copy");
+        document.body.removeChild(textarea);
+      } catch {
+        copied = false;
+      }
+    }
+
+    setCopyStatus(copied ? "copied" : "error");
+    window.open(surveyUrl, "_blank", "noopener,noreferrer");
   };
 
   const isModelLoading = !isReady;
@@ -137,12 +174,41 @@ export default function TaskScreen({
             </div>
           )}
 
-          {/* 💡 データ保存中およびアンケート遷移時のローディング表示 */}
-          {(status.includes("アンケートへ移動します") || status.includes("データ保存・送信中")) && (
+          {/* 💡 データ保存・送信中のローディング表示 */}
+          {phase === "submitting" && (
             <div className="absolute top-0 left-0 w-full h-full z-50 flex flex-col items-center justify-center gap-4 bg-black/80 backdrop-blur-sm">
               <div className="w-12 h-12 border-4 border-blue-400 border-t-transparent rounded-full animate-spin" />
               <p className="text-xl font-bold text-white text-center px-6">{status}</p>
-              <p className="text-sm text-gray-300">アンケートページへ自動的に切り替わります...</p>
+            </div>
+          )}
+
+          {/* 💡 計測完了後の被験者ID表示およびアンケート遷移案内 */}
+          {phase === "completed" && completedSubjectId && surveyUrl && (
+            <div className="absolute top-0 left-0 w-full h-full z-50 flex flex-col items-center justify-center gap-5 bg-black/85 backdrop-blur-sm p-6 text-center">
+              <p className="text-xl font-bold text-white">{status}</p>
+              <div className="bg-gray-800/90 border border-gray-600 rounded-xl px-6 py-4">
+                <p className="text-xs text-gray-400 mb-1">あなたの被験者ID</p>
+                <p className="text-3xl font-mono font-bold tracking-widest text-green-300 select-all">
+                  {completedSubjectId}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleCopyAndOpenSurvey}
+                className="px-6 py-3 bg-blue-600 hover:bg-blue-500 active:scale-95 text-white font-bold text-lg rounded-lg shadow-lg transition cursor-pointer"
+              >
+                IDをコピーしてアンケートを開く
+              </button>
+              {copyStatus === "copied" && (
+                <p className="text-sm font-medium text-green-400">
+                  クリップボードにコピーが完了しました。アンケートに移動します
+                </p>
+              )}
+              {copyStatus === "error" && (
+                <p className="text-sm font-medium text-amber-300">
+                  クリップボードへのコピーに失敗しました。上の被験者IDを手動でコピーしてご入力ください。
+                </p>
+              )}
             </div>
           )}
         </div>
