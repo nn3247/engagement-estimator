@@ -209,7 +209,8 @@ Firebase Storage に保存（およびローカルダウンロード）される
    | `NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID` | 必須 | Firebase Cloud Messaging の送信者 ID | Firebase Console (プロジェクト設定) |
    | `NEXT_PUBLIC_FIREBASE_APP_ID` | 必須 | Firebase アプリケーション ID | Firebase Console (プロジェクト設定) |
    | `EXPERIMENT_PASSWORD` | 任意 | QR/パスワード認証画面で使用する実験用認証パスワード | 任意の英数字文字列 |
-   | `NEXT_PUBLIC_SURVEY_FORM_BASE_URL` | 任意 | 計測完了後に自動遷移する事後アンケート (Google フォーム) の URL（※事前入力を使う場合は短縮URLではなく `viewform` URL を指定） | Google フォーム |
+   | `NEXT_PUBLIC_SURVEY_FORM_NORMAL_URL` | 任意 | Normal モードの計測完了後に自動遷移する事後アンケート (Google フォーム) の URL（※事前入力を使う場合は短縮URLではなく `viewform` URL を指定） | Google フォーム |
+   | `NEXT_PUBLIC_SURVEY_FORM_CUSTOM_URL` | 任意 | Custom モードの計測完了後に自動遷移する事後アンケート (Google フォーム) の URL（※事前入力を使う場合は短縮URLではなく `viewform` URL を指定） | Google フォーム |
    | `NEXT_PUBLIC_SURVEY_FORM_SUBJECT_ENTRY_ID` | 任意 | 被験者IDを自動入力するフォーム項目のエントリー ID（例: `entry.419465595`） | Google フォーム（事前入力リンク取得） |
 
 3. **ローカル開発サーバの起動**
