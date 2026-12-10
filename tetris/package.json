@@ -3,7 +3,10 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "prepare:unity": "node scripts/prepare-unity.mjs",
+    "predev": "node scripts/prepare-unity.mjs",
     "dev": "next dev",
+    "prebuild": "node scripts/prepare-unity.mjs",
     "build": "next build",
     "start": "next start",
     "lint": "eslint"
