@@ -239,13 +239,13 @@ export default function QrScanner({ onScanSuccess, onError }: QrScannerProps) {
       <div
         id="qr-reader"
         ref={containerRef}
-        className="w-full max-w-[320px] min-h-[260px] rounded-[8px] overflow-hidden bg-black relative"
+        className="w-full max-w-[320px] min-h-[260px] rounded-[8px] overflow-hidden bg-[#0F172A] relative"
       />
       {isStarting && !cameraError && (
-        <p className="text-[#94a3b8] text-xs mt-3">カメラを起動しています...</p>
+        <p className="text-[#64748B] text-xs mt-3">カメラを起動しています...</p>
       )}
       {cameraError && (
-        <p className="text-[#fda4af] text-xs mt-3 text-center">{cameraError}</p>
+        <p className="text-[#BE123C] text-xs mt-3 text-center">{cameraError}</p>
       )}
     </div>
   );

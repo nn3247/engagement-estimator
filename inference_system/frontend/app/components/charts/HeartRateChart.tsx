@@ -5,7 +5,7 @@
 
 "use client";
 
-import React, { useId, useRef, useState } from "react";
+import React, { useRef, useState } from "react";
 import type { ChartPoint } from "../../types";
 import {
   clampTooltipLeftPct,
@@ -34,7 +34,6 @@ export default function HeartRateChart({
     width: 540,
     height: 120,
   });
-  const uid = useId().replace(/:/g, "");
 
   const innerW = Math.max(10, width - PAD.left - PAD.right);
   const innerH = Math.max(10, height - PAD.top - PAD.bottom);
@@ -82,37 +81,21 @@ export default function HeartRateChart({
   const hoveredPoint = activeHoverIdx !== null ? data[activeHoverIdx] : null;
   const shownBpm = hoveredPoint ? hoveredPoint.bpm : latestBpm;
 
-  const fillId = `bpm-fill-${uid}`;
-
   return (
-    <div className="h-full min-h-0 bg-[#1e293b] border border-[#334155] rounded-[12px] px-3.5 py-2.5 flex flex-col gap-1 overflow-hidden">
+    <div className="h-full min-h-0 bg-[#FFFFFF] border border-[#E2E8F0] rounded-[8px] px-3.5 py-2.5 flex flex-col gap-1 overflow-hidden text-[#0F172A]">
       <div className="shrink-0 flex items-center justify-between gap-2">
         <div className="flex items-baseline gap-2">
-          <h3 className="text-[13px] font-bold text-[#f1f5f9]">心拍数</h3>
-          <span className="text-[10px] text-[#94a3b8]">
+          <h3 className="text-[13px] font-semibold text-[#0F172A]">心拍数</h3>
+          <span className="text-[10px] text-[#64748B]">
             rPPG 推定値 / 直近120秒
           </span>
         </div>
 
         <div className="flex items-center gap-1.5">
-          <svg
-            className="w-4 h-4 text-[#fda4af]"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth={1.8}
-            aria-hidden="true"
-          >
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              d="M21 8.25c0-2.485-2.099-4.5-4.688-4.5-1.935 0-3.597 1.126-4.312 2.733-.715-1.607-2.377-2.733-4.313-2.733C5.1 3.75 3 5.765 3 8.25c0 7.22 9 12 9 12s9-4.78 9-12z"
-            />
-          </svg>
-          <span className="text-[20px] leading-none font-semibold font-mono tabular-nums text-[#fda4af]">
+          <span className="text-[18px] leading-none font-semibold font-mono tabular-nums text-[#0F172A]">
             {shownBpm !== null ? shownBpm.toFixed(1) : "--.-"}
           </span>
-          <span className="text-[10px] font-medium text-[#fda4af] self-end">
+          <span className="text-[10px] font-medium text-[#64748B] self-end">
             BPM
           </span>
         </div>
@@ -123,7 +106,7 @@ export default function HeartRateChart({
           width="100%"
           height="100%"
           viewBox={`0 0 ${width} ${height}`}
-          className="block select-none"
+          className="absolute inset-0 block w-full h-full select-none"
           onMouseMove={(e) =>
             setHoverIdx(
               resolveHoverIndex(e, width, PAD.left, innerW, data.length)
@@ -131,13 +114,6 @@ export default function HeartRateChart({
           }
           onMouseLeave={() => setHoverIdx(null)}
         >
-          <defs>
-            <linearGradient id={fillId} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#fb7185" stopOpacity="0.24" />
-              <stop offset="100%" stopColor="#fb7185" stopOpacity="0.02" />
-            </linearGradient>
-          </defs>
-
           {Y_TICKS.map((tick) => {
             const y = toY(tick);
             return (
@@ -147,14 +123,13 @@ export default function HeartRateChart({
                   y1={y}
                   x2={width - PAD.right}
                   y2={y}
-                  stroke="#334155"
-                  strokeOpacity={0.65}
+                  stroke="#F1F5F9"
                 />
                 <text
                   x={PAD.left - 5}
                   y={y + 3}
                   textAnchor="end"
-                  className="fill-[#94a3b8] text-[9px] font-mono"
+                  className="fill-[#64748B] text-[9px] font-mono tabular-nums"
                 >
                   {tick}
                 </text>
@@ -172,8 +147,7 @@ export default function HeartRateChart({
                   y1={PAD.top}
                   x2={x}
                   y2={baselineY}
-                  stroke="#334155"
-                  strokeOpacity={0.3}
+                  stroke="#F1F5F9"
                 />
                 <text
                   x={x}
@@ -181,7 +155,7 @@ export default function HeartRateChart({
                   textAnchor={
                     frac === 0 ? "start" : frac === 1 ? "end" : "middle"
                   }
-                  className="fill-[#94a3b8] text-[9px] font-mono"
+                  className="fill-[#64748B] text-[9px] font-mono tabular-nums"
                 >
                   {formatElapsedMmSs(tVal)}
                 </text>
@@ -197,23 +171,18 @@ export default function HeartRateChart({
             const pts = coords
               .map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`)
               .join(" ");
-            const segArea =
-              coords.length > 1
-                ? `${coords[0].x.toFixed(1)},${baselineY} ${pts} ${coords[coords.length - 1].x.toFixed(1)},${baselineY}`
-                : "";
             return (
               <g key={idx}>
-                {segArea && <polygon fill={`url(#${fillId})`} points={segArea} />}
                 {coords.length > 1 ? (
                   <polyline
                     fill="none"
-                    stroke="#fb7185"
-                    strokeWidth={2}
+                    stroke="#E11D48"
+                    strokeWidth={1.85}
                     strokeLinejoin="round"
                     points={pts}
                   />
                 ) : (
-                  <circle cx={coords[0].x} cy={coords[0].y} r={2.5} fill="#fb7185" />
+                  <circle cx={coords[0].x} cy={coords[0].y} r={2.5} fill="#E11D48" />
                 )}
               </g>
             );
@@ -223,8 +192,8 @@ export default function HeartRateChart({
             <circle
               cx={toX(lastValidPoint.time)}
               cy={toY(lastValidPoint.bpm)}
-              r={3.2}
-              fill="#fb7185"
+              r={3}
+              fill="#E11D48"
             />
           )}
 
@@ -235,7 +204,7 @@ export default function HeartRateChart({
                 y1={PAD.top}
                 x2={toX(hoveredPoint.time)}
                 y2={baselineY}
-                stroke="#cbd5e1"
+                stroke="#94A3B8"
                 strokeWidth={1}
                 strokeDasharray="2 2"
               />
@@ -243,9 +212,9 @@ export default function HeartRateChart({
                 <circle
                   cx={toX(hoveredPoint.time)}
                   cy={toY(hoveredPoint.bpm)}
-                  r={3.8}
-                  fill="#fda4af"
-                  stroke="#0f172a"
+                  r={3.5}
+                  fill="#E11D48"
+                  stroke="#FFFFFF"
                   strokeWidth={1.5}
                 />
               )}
@@ -255,15 +224,15 @@ export default function HeartRateChart({
 
         {hoveredPoint && (
           <div
-            className="pointer-events-none absolute top-1 z-20 -translate-x-1/2 rounded-[6px] border border-[#475569] bg-[#0f172a]/95 px-2 py-0.5 text-[10px] font-mono tabular-nums text-[#f1f5f9] shadow-xl whitespace-nowrap"
+            className="pointer-events-none absolute top-1 z-20 -translate-x-1/2 rounded-[6px] border border-[#E2E8F0] bg-[#FFFFFF] px-2 py-0.5 text-[10px] font-mono tabular-nums text-[#0F172A] whitespace-nowrap"
             style={{
               left: `${clampTooltipLeftPct(toX(hoveredPoint.time), width)}%`,
             }}
           >
-            <span className="text-[#94a3b8] mr-2">
+            <span className="text-[#64748B] mr-2">
               {formatElapsedMmSs(hoveredPoint.time)}
             </span>
-            <span className="text-[#fda4af] font-semibold">
+            <span className="text-[#0F172A] font-semibold">
               {typeof hoveredPoint.bpm === "number"
                 ? `${hoveredPoint.bpm.toFixed(1)} BPM`
                 : "BPM 算出待機中"}
@@ -273,7 +242,7 @@ export default function HeartRateChart({
 
         {!hasAnyValid && (
           <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-            <span className="text-[11px] text-[#94a3b8]">
+            <span className="text-[11px] text-[#64748B]">
               {data.length > 0 ? "rPPG 信号不良 / 計測待機中..." : "rPPG 信号蓄積中..."}
             </span>
           </div>

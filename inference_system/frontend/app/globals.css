@@ -3,8 +3,8 @@
 @source "../content";
 
 :root {
-  --background: #0f172a;
-  --foreground: #f1f5f9;
+  --background: #f8fafc;
+  --foreground: #0f172a;
 }
 
 @theme inline {
@@ -15,9 +15,10 @@
 }
 
 body {
-  background: #0f172a;
-  color: var(--foreground);
+  background: #f8fafc;
+  color: #0f172a;
   font-family: var(--font-sans);
+  overflow-x: hidden;
 }
 
 ::-webkit-scrollbar {
@@ -26,14 +27,14 @@ body {
 }
 
 ::-webkit-scrollbar-track {
-  background: #090f1d;
+  background: #f8fafc;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #334155;
-  border-radius: 9999px;
+  background: #cbd5e1;
+  border-radius: 4px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #475569;
+  background: #94a3b8;
 }

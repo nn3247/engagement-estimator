@@ -18,7 +18,7 @@ import pandas as pd
 
 
 def _ensure_preprocess_path() -> None:
-    """Ensure workspace root and ``preprocess/`` are importable."""
+    """Ensure workspace root and ``preprocess/`` are importable ahead of ``learning/``."""
     app_dir = Path(__file__).resolve().parent
     repo_root = app_dir.parents[2]
     preprocess_dir = repo_root / "preprocess"
@@ -26,9 +26,12 @@ def _ensure_preprocess_path() -> None:
     # Prevent matplotlib warnings when running in read-only home environments.
     os.environ.setdefault("MPLCONFIGDIR", "/tmp/matplotlib-cache")
 
-    for p in (str(preprocess_dir), str(repo_root)):
-        if p not in sys.path:
-            sys.path.insert(0, p)
+    # Ensure preprocess/ precedes learning/ so preprocess/config_loader.py always resolves
+    # cleanly in both main and spawned/forkserver worker processes.
+    for p in (str(repo_root), str(preprocess_dir)):
+        if p in sys.path:
+            sys.path.remove(p)
+        sys.path.insert(0, p)
 
 
 _ensure_preprocess_path()
@@ -473,11 +476,21 @@ def _compute_tail_hrv_metrics(
     if len(w_peaks) < min_peaks:
         return False, nan_metrics
 
-    metrics = compute_hrv_4metrics(w_peaks - w_start, fs=fs_sub)
+    # H-4: オンライン推論では時間領域 3 指標 (mean_pp, sdnn, rmssd) のみを使用するため、
+    # 未使用の非線形解析 (nk.hrv_nonlinear / DFA_alpha2) を省き nk.hrv_time と同一式で直接算出する。
+    peaks_samples = (w_peaks - w_start) * fs_sub
+    sr = max(1, int(round(fs_sub)))
+    ibi_ms = np.diff(peaks_samples) / float(sr) * 1000.0
+    if len(ibi_ms) < 2:
+        return False, nan_metrics
+
+    mean_pp = round(float(np.mean(ibi_ms)), 2)
+    sdnn = round(float(np.std(ibi_ms, ddof=1)), 2)
+    rmssd = round(float(np.sqrt(np.mean(np.diff(ibi_ms) ** 2))), 2)
     out = {
-        "hrv_mean_pp": float(metrics.get("mean_pp", float("nan"))),
-        "hrv_sdnn": float(metrics.get("sdnn", float("nan"))),
-        "hrv_rmssd": float(metrics.get("rmssd", float("nan"))),
+        "hrv_mean_pp": mean_pp,
+        "hrv_sdnn": sdnn,
+        "hrv_rmssd": rmssd,
     }
     is_valid = all(np.isfinite(v) for v in out.values())
     return is_valid, out
@@ -505,6 +518,7 @@ class RealtimePreprocessor:
         calib_dict: Optional[Mapping[str, float]] = None,
         pause_intervals: Optional[Sequence[tuple[float, float]]] = None,
         return_debug_df: bool = False,
+        pre_flattened: bool = False,
     ) -> PreprocessResult:
         """Transform raw frames into aligned 15s visual and 45s causal vital features."""
         if not frames:
@@ -516,7 +530,13 @@ class RealtimePreprocessor:
                 nan_ratio_visual_window=1.0,
             )
 
-        flat_rows = [flatten_ws_frame(f) for f in frames]
+        if pre_flattened:
+            flat_rows = frames
+        else:
+            flat_rows = [
+                f["_flat"] if isinstance(f, Mapping) and "_flat" in f else flatten_ws_frame(f)
+                for f in frames
+            ]
         raw_df = pd.DataFrame(flat_rows)
         if raw_df.empty:
             return PreprocessResult(
@@ -605,8 +625,21 @@ class RealtimePreprocessor:
         # ── 1. Landmark Branch (preprocess/pipeline/lm_pipeline.py) ──────────
         df_lm_in = df_active[base_cols + lm_cols].copy()
         df_lm_clean = clean_landmark_outliers(df_lm_in, fps=self.config.lm_clean_fps)
+
+        # H-3: Visual 推論は末尾 visual_window_sec (15s) のみを使用するため、
+        # clean_rppg_outliers 用の全区間 df_lm_clean は保持しつつ、50Hz 補間・ローパスは
+        # 末尾 (visual_window_sec + 7.0s フィルタ端マージン) のみ実行する。
+        lm_tail_span_sec = self.config.visual_window_sec + 7.0
+        if not return_debug_df and active_duration > lm_tail_span_sec:
+            lm_cutoff_t = active_end_time - lm_tail_span_sec
+            df_lm_tail_src = df_lm_clean.loc[df_lm_clean["time"] >= lm_cutoff_t].reset_index(
+                drop=True
+            )
+        else:
+            df_lm_tail_src = df_lm_clean
+
         df_lm_resamp = resample_lm_dataframe(
-            df_lm_clean,
+            df_lm_tail_src,
             target_fps=self.config.target_fs,
             time_col="time",
             method="pchip",
@@ -617,8 +650,15 @@ class RealtimePreprocessor:
             default_cutoff=self.config.lowpass_cutoff_hz,
         )
         df_lm_detrend = detrend_landmark_dataframe(df_lm_filt, fs=self.config.target_fs)
+        win_steps = int(round(self.config.visual_window_sec * self.config.target_fs))
+        # Visual 推論は末尾 15 秒 (win_steps) のみを使用するため、特徴抽出は末尾のみ実行する
+        df_lm_for_feat = (
+            df_lm_detrend.iloc[-win_steps:].copy()
+            if (not return_debug_df and len(df_lm_detrend) > win_steps)
+            else df_lm_detrend
+        )
         df_lm_feat = extract_lm_features_dataframe(
-            df_lm_detrend, r_eye=self.config.r_eye
+            df_lm_for_feat, r_eye=self.config.r_eye
         )
         df_lm_calib = calibrate_landmarks(df_lm_feat, calib_row, self.config.calib_cfg)
 
@@ -679,7 +719,6 @@ class RealtimePreprocessor:
         )
 
         # ── 4. Tail 15s Window & Explicit Stats ──────────────────────────────
-        win_steps = int(round(self.config.visual_window_sec * self.config.target_fs))
         if len(df_merged) < win_steps or not set(VISUAL_6_COLS).issubset(df_merged.columns):
             return PreprocessResult(
                 ready_visual=False,
@@ -778,3 +817,57 @@ class RealtimePreprocessor:
             active_end_time_sec=active_end_time,
             debug_df=df_merged if return_debug_df else None,
         )
+
+
+_WORKER_PREPROCESSOR_CACHE: dict[tuple[Any, ...], RealtimePreprocessor] = {}
+
+
+def _config_cache_key(cfg: PreprocessConfig) -> tuple[Any, ...]:
+    return (
+        cfg.target_fs,
+        cfg.visual_window_sec,
+        cfg.hrv_window_sec,
+        cfg.hrv_min_peaks,
+        cfg.max_nan_ratio,
+        cfg.lm_clean_fps,
+        cfg.rgb_clean_fps,
+        cfg.lowpass_cutoff_hz,
+        cfg.r_eye,
+        cfg.calib_r_eye,
+        cfg.pos_window_sec,
+        cfg.bvp_lowcut_hz,
+        cfg.bvp_highcut_hz,
+        cfg.bvp_filter_order,
+        cfg.bpm_ma_window_sec,
+        cfg.bpm_ma_enabled,
+        cfg.bpm_ma_center,
+        cfg.rppg_calib_enabled,
+        cfg.rppg_calib_window_sec,
+        cfg.rppg_calib_method,
+        cfg.rppg_calib_center,
+        cfg.rppg_calib_target_cols,
+    )
+
+
+def run_preprocess_worker(
+    pre_cfg: PreprocessConfig,
+    flat_rows: Sequence[Mapping[str, Any]],
+    mean_landmarks: Optional[Mapping[str, Any]] = None,
+    calib_dict: Optional[Mapping[str, float]] = None,
+    pause_intervals: Optional[Sequence[tuple[float, float]]] = None,
+) -> PreprocessResult:
+    """Top-level picklable worker for ``ProcessPoolExecutor`` (C-1 GIL elimination)."""
+    key = _config_cache_key(pre_cfg)
+    preprocessor = _WORKER_PREPROCESSOR_CACHE.get(key)
+    if preprocessor is None:
+        preprocessor = RealtimePreprocessor(pre_cfg)
+        _WORKER_PREPROCESSOR_CACHE[key] = preprocessor
+
+    return preprocessor.process_frames(
+        frames=flat_rows,
+        mean_landmarks=mean_landmarks,
+        calib_dict=calib_dict,
+        pause_intervals=pause_intervals,
+        return_debug_df=False,
+        pre_flattened=True,
+    )

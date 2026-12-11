@@ -50,16 +50,37 @@ function recordFailedAttempt(ip: string): void {
   record.count += 1;
 }
 
+const NO_STORE_HEADERS = { "Cache-Control": "no-store" } as const;
+
+function resolveClientIp(req: NextRequest): string {
+  // L-3: プロキシ付与ヘッダを優先し、x-forwarded-for は最右端（プロキシ直前）を参照して偽装耐性を高める
+  const trustedHeader =
+    req.headers.get("cf-connecting-ip") ||
+    req.headers.get("x-vercel-forwarded-for")?.split(",").pop() ||
+    req.headers.get("x-real-ip");
+  if (trustedHeader?.trim()) {
+    return trustedHeader.trim();
+  }
+  const xff = req.headers.get("x-forwarded-for");
+  if (xff) {
+    const parts = xff
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (parts.length > 0) {
+      return parts[parts.length - 1];
+    }
+  }
+  return "unknown";
+}
+
 export async function GET(req: NextRequest) {
-  const ip =
-    req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
-    req.headers.get("x-real-ip") ||
-    "unknown";
+  const ip = resolveClientIp(req);
 
   if (isRateLimited(ip)) {
     return NextResponse.json(
       { error: "Too many failed attempts. Please try again later." },
-      { status: 429, headers: { "Retry-After": "60" } }
+      { status: 429, headers: { "Retry-After": "60", ...NO_STORE_HEADERS } }
     );
   }
 
@@ -70,14 +91,14 @@ export async function GET(req: NextRequest) {
     recordFailedAttempt(ip);
     return NextResponse.json(
       { error: "Bad Request: Password exceeds maximum allowed length" },
-      { status: 400 }
+      { status: 400, headers: NO_STORE_HEADERS }
     );
   }
 
   if (!correctPassword) {
     return NextResponse.json(
       { error: "Unauthorized: EXPERIMENT_PASSWORD is not configured" },
-      { status: 401 }
+      { status: 401, headers: NO_STORE_HEADERS }
     );
   }
 
@@ -87,9 +108,12 @@ export async function GET(req: NextRequest) {
     recordFailedAttempt(ip);
     return NextResponse.json(
       { error: "Unauthorized: Invalid password" },
-      { status: 401 }
+      { status: 401, headers: NO_STORE_HEADERS }
     );
   }
+
+  // 認証成功時は失敗カウンタをリセット
+  rateLimitMap.delete(ip);
 
   const { searchParams } = new URL(req.url);
   const file = searchParams.get("file");
@@ -103,21 +127,33 @@ export async function GET(req: NextRequest) {
           return [name, content] as const;
         })
       );
-      return NextResponse.json({ contents: Object.fromEntries(entries) });
+      return NextResponse.json(
+        { contents: Object.fromEntries(entries) },
+        { headers: NO_STORE_HEADERS }
+      );
     } catch {
-      return NextResponse.json({ error: "file not found" }, { status: 404 });
+      return NextResponse.json(
+        { error: "file not found" },
+        { status: 404, headers: NO_STORE_HEADERS }
+      );
     }
   }
 
   if (!file || !ALLOWED_FILES.includes(file as AllowedFile)) {
-    return NextResponse.json({ error: "invalid file" }, { status: 400 });
+    return NextResponse.json(
+      { error: "invalid file" },
+      { status: 400, headers: NO_STORE_HEADERS }
+    );
   }
 
   const filePath = path.join(process.cwd(), "content", `${file}.md`);
   try {
     const content = await fs.readFile(filePath, "utf-8");
-    return NextResponse.json({ content });
+    return NextResponse.json({ content }, { headers: NO_STORE_HEADERS });
   } catch {
-    return NextResponse.json({ error: "file not found" }, { status: 404 });
+    return NextResponse.json(
+      { error: "file not found" },
+      { status: 404, headers: NO_STORE_HEADERS }
+    );
   }
 }

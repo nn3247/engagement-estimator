@@ -46,7 +46,8 @@ export default function MonitoringDashboard() {
     backendWarmupState,
     latestPrediction,
     chartHistory,
-    verificationLogs,
+    logCount,
+    getVerificationLogs,
     serverWarning,
     errorMessage,
     warmupBackend,
@@ -70,17 +71,18 @@ export default function MonitoringDashboard() {
   }, [backendWarmupState, warmupBackend]);
 
   const handleRestartWithAutoExport = useCallback(() => {
-    if (verificationLogs.length > 0) {
-      downloadVerificationCsv(verificationLogs);
+    const logs = getVerificationLogs();
+    if (logs.length > 0) {
+      downloadVerificationCsv(logs);
     }
     void startSession();
-  }, [startSession, verificationLogs]);
+  }, [getVerificationLogs, startSession]);
 
   const elapsedSec =
     latestPrediction?.time ?? (phase === "warmup" ? warmupElapsedSec : 0);
 
   return (
-    <div className="min-h-screen lg:h-dvh lg:max-h-dvh lg:overflow-hidden flex flex-col bg-[#0f172a] text-[#f1f5f9]">
+    <div className="min-h-screen lg:h-dvh lg:max-h-dvh lg:overflow-hidden flex flex-col bg-[#F8FAFC] text-[#0F172A] overflow-x-hidden">
       <HeaderBar
         phase={phase}
         isCameraPaused={isCameraPaused}
@@ -89,14 +91,14 @@ export default function MonitoringDashboard() {
         validFrameRatio={latestPrediction?.details.valid_frame_ratio ?? null}
         latestSnrDb={latestPrediction?.details.snr_db ?? null}
         backendWarmupState={backendWarmupState}
-        logCount={verificationLogs.length}
+        logCount={logCount}
         elapsedSec={elapsedSec}
-        onExportCsv={() => downloadVerificationCsv(verificationLogs)}
+        onExportCsv={() => downloadVerificationCsv(getVerificationLogs())}
       />
 
-      <main className="flex-1 min-h-0 w-full max-w-[1600px] mx-auto px-4 py-2.5 grid grid-cols-1 lg:grid-cols-12 gap-3 lg:overflow-hidden">
-        {/* 左カラム (lg:col-span-6): カメラ映像＋操作バー / 集中度スコア / 1行注意事項 */}
-        <section className="lg:col-span-6 lg:h-full lg:min-h-0 bg-[#1e293b] border border-[#334155] rounded-[12px] p-3 flex flex-col gap-2.5 overflow-hidden">
+      <main className="flex-1 min-h-0 w-full max-w-[1600px] mx-auto px-3 sm:px-4 py-2.5 grid grid-cols-1 lg:grid-cols-12 gap-3 lg:overflow-hidden">
+        {/* 左カラム (lg:col-span-6): カメラ映像＋操作バー / 集中度スコア / 注意事項 */}
+        <section className="lg:col-span-6 lg:h-full lg:min-h-0 bg-[#FFFFFF] border border-[#E2E8F0] rounded-[8px] p-3 flex flex-col gap-2.5 overflow-hidden">
           <CameraPreview
             videoRef={videoRef}
             canvasRef={canvasRef}
@@ -109,7 +111,7 @@ export default function MonitoringDashboard() {
             warmupElapsedSec={warmupElapsedSec}
             warmupRequiredSec={warmupRequiredSec}
             latestPrediction={latestPrediction}
-            logCount={verificationLogs.length}
+            logCount={logCount}
             cameraError={modelError ?? authError ?? cameraError}
             serverWarning={serverWarning}
             errorMessage={errorMessage}
@@ -126,7 +128,7 @@ export default function MonitoringDashboard() {
             />
           </div>
 
-          <div className="shrink-0 border-t border-[#334155] pt-1.5 text-[11px] leading-tight text-[#94a3b8] flex flex-wrap items-center justify-between gap-x-4 gap-y-0.5">
+          <div className="shrink-0 border-t border-[#E2E8F0] pt-1.5 text-[11px] leading-tight text-[#64748B] flex flex-wrap items-center justify-between gap-x-4 gap-y-0.5">
             <span>映像は端末内で処理され、保存されません。</span>
             <span>集中度スコアは推定値であり、必ずしも正しいとは限りません。</span>
           </div>

@@ -33,11 +33,11 @@ interface AngleSeriesConfig {
 }
 
 const ANGLE_SERIES: AngleSeriesConfig[] = [
-  { key: "head_pitch_diff", label: "Head Pitch", color: "#fbbf24", isDashed: false },
-  { key: "head_yaw_diff", label: "Head Yaw", color: "#f59e0b", isDashed: false },
-  { key: "head_roll_diff", label: "Head Roll", color: "#38bdf8", isDashed: false },
-  { key: "gaze_v_deg_diff", label: "Gaze V", color: "#a78bfa", isDashed: true },
-  { key: "gaze_h_deg_diff", label: "Gaze H", color: "#c084fc", isDashed: true },
+  { key: "head_pitch_diff", label: "Head Pitch", color: "#2563EB", isDashed: false },
+  { key: "head_yaw_diff", label: "Head Yaw", color: "#D97706", isDashed: false },
+  { key: "head_roll_diff", label: "Head Roll", color: "#059669", isDashed: false },
+  { key: "gaze_v_deg_diff", label: "Gaze V", color: "#E11D48", isDashed: true },
+  { key: "gaze_h_deg_diff", label: "Gaze H", color: "#7C3AED", isDashed: true },
 ];
 
 const PAD = { top: 10, right: 14, bottom: 18, left: 34 };
@@ -107,18 +107,19 @@ export default function HeadGazeChart({ data }: HeadGazeChartProps) {
   const baselineY = PAD.top + innerH;
 
   return (
-    <div className="h-full min-h-0 bg-[#1e293b] border border-[#334155] rounded-[12px] px-3.5 py-2.5 flex flex-col gap-1 overflow-hidden">
+    <div className="h-full min-h-0 bg-[#FFFFFF] border border-[#E2E8F0] rounded-[8px] px-3.5 py-2.5 flex flex-col gap-1 overflow-hidden text-[#0F172A]">
       <div className="shrink-0 flex flex-wrap items-center justify-between gap-1.5">
         <div className="flex items-baseline gap-2">
-          <h3 className="text-[13px] font-bold text-[#f1f5f9]">
+          <h3 className="text-[13px] font-semibold text-[#0F172A]">
             眼球回転角・頭部回転角
           </h3>
-          <span className="text-[10px] text-[#94a3b8]">
+          <span className="text-[10px] text-[#64748B]">
             deg（頭部:実線 / 眼球:破線）
           </span>
         </div>
 
-        <div className="flex flex-wrap gap-1 justify-end">
+        {/* Flat legend: small colored dot + text only (no borders or pill backgrounds) */}
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 justify-end">
           {ANGLE_SERIES.map((s) => {
             const hidden = Boolean(hiddenKeys[s.key]);
             return (
@@ -126,23 +127,17 @@ export default function HeadGazeChart({ data }: HeadGazeChartProps) {
                 key={s.key}
                 type="button"
                 onClick={() => toggleSeries(s.key)}
-                className={`px-1.5 py-0.5 rounded-[5px] text-[9px] font-medium border transition cursor-pointer inline-flex items-center gap-1 ${
+                className={`p-0 text-[10px] font-medium transition cursor-pointer inline-flex items-center gap-1.5 bg-transparent border-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2563EB] ${
                   hidden
-                    ? "bg-[#172234] text-[#64748b] border-[#334155]"
-                    : "bg-[#172234] text-[#cbd5e1] border-[#475569]"
+                    ? "text-[#94A3B8] line-through opacity-50"
+                    : "text-[#475569] hover:text-[#0F172A]"
                 }`}
               >
-                <svg width="12" height="6" viewBox="0 0 12 6" aria-hidden="true">
-                  <line
-                    x1="0"
-                    y1="3"
-                    x2="12"
-                    y2="3"
-                    stroke={hidden ? "#475569" : s.color}
-                    strokeWidth="2"
-                    strokeDasharray={s.isDashed ? "3 2" : undefined}
-                  />
-                </svg>
+                <span
+                  className="inline-block w-[7px] h-[7px] rounded-full shrink-0"
+                  style={{ backgroundColor: hidden ? "#CBD5E1" : s.color }}
+                  aria-hidden="true"
+                />
                 {s.label}
               </button>
             );
@@ -173,14 +168,13 @@ export default function HeadGazeChart({ data }: HeadGazeChartProps) {
                   y1={y}
                   x2={width - PAD.right}
                   y2={y}
-                  stroke="#334155"
-                  strokeOpacity={0.65}
+                  stroke="#F1F5F9"
                 />
                 <text
                   x={PAD.left - 5}
                   y={y + 3}
                   textAnchor="end"
-                  className="fill-[#94a3b8] text-[9px] font-mono"
+                  className="fill-[#64748B] text-[9px] font-mono tabular-nums"
                 >
                   {val.toFixed(0)}°
                 </text>
@@ -198,8 +192,7 @@ export default function HeadGazeChart({ data }: HeadGazeChartProps) {
                   y1={PAD.top}
                   x2={x}
                   y2={baselineY}
-                  stroke="#334155"
-                  strokeOpacity={0.3}
+                  stroke="#F1F5F9"
                 />
                 <text
                   x={x}
@@ -207,7 +200,7 @@ export default function HeadGazeChart({ data }: HeadGazeChartProps) {
                   textAnchor={
                     frac === 0 ? "start" : frac === 1 ? "end" : "middle"
                   }
-                  className="fill-[#94a3b8] text-[9px] font-mono"
+                  className="fill-[#64748B] text-[9px] font-mono tabular-nums"
                 >
                   {formatElapsedMmSs(tVal)}
                 </text>
@@ -222,7 +215,7 @@ export default function HeadGazeChart({ data }: HeadGazeChartProps) {
               y1={toY(0)}
               x2={width - PAD.right}
               y2={toY(0)}
-              stroke="#64748b"
+              stroke="#94A3B8"
               strokeWidth={1}
               strokeDasharray="4 4"
             />
@@ -244,7 +237,7 @@ export default function HeadGazeChart({ data }: HeadGazeChartProps) {
                 key={s.key}
                 fill="none"
                 stroke={s.color}
-                strokeWidth={1.6}
+                strokeWidth={1.75}
                 strokeDasharray={s.isDashed ? "5 3" : undefined}
                 strokeLinejoin="round"
                 points={pts.join(" ")}
@@ -258,7 +251,7 @@ export default function HeadGazeChart({ data }: HeadGazeChartProps) {
               y1={PAD.top}
               x2={toX(hoveredPoint.time)}
               y2={baselineY}
-              stroke="#cbd5e1"
+              stroke="#94A3B8"
               strokeWidth={1}
               strokeDasharray="2 2"
             />
@@ -267,19 +260,23 @@ export default function HeadGazeChart({ data }: HeadGazeChartProps) {
 
         {hoveredPoint && (
           <div
-            className="pointer-events-none absolute top-1 z-20 -translate-x-1/2 rounded-[6px] border border-[#475569] bg-[#0f172a]/95 px-2 py-1 text-[9px] font-mono tabular-nums text-[#f1f5f9] shadow-xl whitespace-nowrap"
+            className="pointer-events-none absolute top-1 z-20 -translate-x-1/2 rounded-[6px] border border-[#E2E8F0] bg-[#FFFFFF] px-2 py-1 text-[9px] font-mono tabular-nums text-[#0F172A] whitespace-nowrap"
             style={{
               left: `${clampTooltipLeftPct(toX(hoveredPoint.time), width)}%`,
             }}
           >
-            <div className="text-[#cbd5e1] font-semibold mb-0.5">
+            <div className="text-[#64748B] font-semibold mb-0.5">
               {formatElapsedMmSs(hoveredPoint.time)}
             </div>
-            <div className="grid grid-cols-2 gap-x-2.5 gap-y-0.5">
+            <div className="grid grid-cols-2 gap-x-2.5 gap-y-0.5 text-[#0F172A]">
               {ANGLE_SERIES.filter((s) => !hiddenKeys[s.key]).map((s) => {
                 const v = hoveredPoint[s.key];
                 return (
-                  <span key={s.key} style={{ color: s.color }}>
+                  <span key={s.key} className="inline-flex items-center gap-1">
+                    <span
+                      className="inline-block w-[6px] h-[6px] rounded-full"
+                      style={{ backgroundColor: s.color }}
+                    />
                     {s.label}: {typeof v === "number" ? `${v.toFixed(1)}°` : "-"}
                   </span>
                 );
@@ -290,7 +287,7 @@ export default function HeadGazeChart({ data }: HeadGazeChartProps) {
 
         {data.length === 0 && (
           <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-            <span className="text-[11px] text-[#94a3b8]">
+            <span className="text-[11px] text-[#64748B]">
               15秒ウォームアップ後に描画を開始します
             </span>
           </div>

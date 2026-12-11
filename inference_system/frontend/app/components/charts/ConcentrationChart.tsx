@@ -90,21 +90,21 @@ export default function ConcentrationChart({
   const aboveFillId = `conc-above-fill-${uid}`;
 
   return (
-    <div className="h-full min-h-0 bg-[#172234]/75 border border-[#334155] rounded-[10px] px-3.5 py-2 flex flex-col gap-1 overflow-hidden">
+    <div className="h-full min-h-0 bg-[#FFFFFF] border border-[#E2E8F0] rounded-[8px] px-3.5 py-2 flex flex-col gap-1 overflow-hidden text-[#0F172A]">
       <div className="shrink-0 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-          <h3 className="text-[13px] font-bold text-[#f1f5f9]">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+          <h3 className="text-[13px] font-semibold text-[#0F172A]">
             集中度スコアの時系列グラフ
           </h3>
-          <span className="text-[10px] text-[#94a3b8]">
+          <span className="text-[10px] text-[#64748B] font-mono tabular-nums">
             直近120秒 / 閾値 {threshold.toFixed(4)}
           </span>
           {displayedPoint && (
             <span
-              className={`px-1.5 py-0.5 rounded-full text-[9px] font-semibold border ${
+              className={`px-1.5 py-0.5 rounded-[4px] text-[10px] font-medium ${
                 displayedPoint.inference_mode === "full_fusion"
-                  ? "bg-[#123c49] text-[#22d3ee] border-[#22d3ee]/30"
-                  : "bg-amber-500/15 text-amber-300 border-amber-500/30"
+                  ? "bg-[#ECFDF5] text-[#047857]"
+                  : "bg-[#FFFBEB] text-[#B45309]"
               }`}
             >
               {displayedPoint.inference_mode === "full_fusion"
@@ -116,22 +116,18 @@ export default function ConcentrationChart({
 
         <div className="flex items-center gap-2">
           <span
-            className={`text-[20px] leading-none font-semibold font-mono tabular-nums ${
-              score === null
-                ? "text-[#94a3b8]"
-                : isConc
-                  ? "text-[#6ee7b7]"
-                  : "text-[#cbd5e1]"
+            className={`text-[24px] leading-none font-bold font-mono tabular-nums ${
+              score === null ? "text-[#94A3B8]" : "text-[#0F172A]"
             }`}
           >
             {score !== null ? score.toFixed(3) : "-.---"}
           </span>
           {(latestPrediction || hoveredPoint) && (
             <span
-              className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
+              className={`px-2 py-0.5 rounded-[6px] text-[11px] font-medium ${
                 isConc
-                  ? "bg-[#16463d] text-[#6ee7b7] border border-[#34d399]/40"
-                  : "bg-[#1e293b] text-[#cbd5e1] border border-[#334155]"
+                  ? "bg-[#ECFDF5] text-[#047857]"
+                  : "bg-[#F1F5F9] text-[#475569]"
               }`}
             >
               {isConc ? "集中" : "非集中"}
@@ -155,8 +151,8 @@ export default function ConcentrationChart({
         >
           <defs>
             <linearGradient id={aboveFillId} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#10b981" stopOpacity="0.55" />
-              <stop offset="100%" stopColor="#34d399" stopOpacity="0.16" />
+              <stop offset="0%" stopColor="#059669" stopOpacity="0.16" />
+              <stop offset="100%" stopColor="#059669" stopOpacity="0.02" />
             </linearGradient>
             <clipPath id={aboveClipId}>
               <rect
@@ -176,21 +172,20 @@ export default function ConcentrationChart({
             </clipPath>
           </defs>
 
-          {/* 閾値より上の「集中ゾーン」背景ハイライト */}
+          {/* 閾値より上の「集中ゾーン」控えめなライトエメラルド背景 */}
           <rect
             x={PAD.left}
             y={PAD.top}
             width={innerW}
             height={aboveZoneHeight}
-            fill="#10b981"
-            fillOpacity={0.11}
+            fill="#ECFDF5"
+            fillOpacity={0.65}
           />
           <text
             x={width - PAD.right - 4}
             y={PAD.top + 11}
             textAnchor="end"
-            className="fill-[#6ee7b7] text-[9px] font-medium"
-            fillOpacity={0.85}
+            className="fill-[#64748B] text-[9px] font-medium"
           >
             集中判定ゾーン（≥ {threshold.toFixed(4)}）
           </text>
@@ -204,14 +199,13 @@ export default function ConcentrationChart({
                   y1={y}
                   x2={width - PAD.right}
                   y2={y}
-                  stroke="#334155"
-                  strokeOpacity={0.65}
+                  stroke="#F1F5F9"
                 />
                 <text
                   x={PAD.left - 5}
                   y={y + 3}
                   textAnchor="end"
-                  className="fill-[#94a3b8] text-[9px] font-mono"
+                  className="fill-[#64748B] text-[9px] font-mono tabular-nums"
                 >
                   {tick.toFixed(1)}
                 </text>
@@ -229,8 +223,7 @@ export default function ConcentrationChart({
                   y1={PAD.top}
                   x2={x}
                   y2={baselineY}
-                  stroke="#334155"
-                  strokeOpacity={0.3}
+                  stroke="#F1F5F9"
                 />
                 <text
                   x={x}
@@ -238,7 +231,7 @@ export default function ConcentrationChart({
                   textAnchor={
                     frac === 0 ? "start" : frac === 1 ? "end" : "middle"
                   }
-                  className="fill-[#94a3b8] text-[9px] font-mono"
+                  className="fill-[#64748B] text-[9px] font-mono tabular-nums"
                 >
                   {formatElapsedMmSs(tVal)}
                 </text>
@@ -246,7 +239,7 @@ export default function ConcentrationChart({
             );
           })}
 
-          {/* 閾値より上：スコア線と閾値線の間をエメラルドグリーンで塗りつぶし */}
+          {/* 閾値より上：スコア線と閾値線の間をエメラルドで塗りつぶし */}
           {thresholdAreaPoints && (
             <polygon
               fill={`url(#${aboveFillId})`}
@@ -261,40 +254,38 @@ export default function ConcentrationChart({
             y1={thresholdY}
             x2={width - PAD.right}
             y2={thresholdY}
-            stroke="#34d399"
-            strokeOpacity={0.85}
-            strokeWidth={1.2}
-            strokeDasharray="5 4"
+            stroke="#94A3B8"
+            strokeWidth={1.1}
+            strokeDasharray="4 4"
           />
 
           {data.length > 1 && (
             <polyline
               fill="none"
-              stroke="#38bdf8"
-              strokeOpacity={0.28}
+              stroke="#CBD5E1"
               strokeWidth={1}
               points={visualPoints}
             />
           )}
 
-          {/* 閾値未満の折れ線（落ち着いたスレート色） */}
+          {/* 閾値未満の折れ線（落ち着いたスレート） */}
           {data.length > 1 && (
             <polyline
               fill="none"
-              stroke="#94a3b8"
-              strokeWidth={1.9}
+              stroke="#64748B"
+              strokeWidth={1.8}
               strokeLinejoin="round"
               points={scorePoints}
               clipPath={`url(#${belowClipId})`}
             />
           )}
 
-          {/* 閾値以上の折れ線（鮮やかなエメラルドグリーン） */}
+          {/* 閾値以上の折れ線（落ち着いたエメラルド #059669） */}
           {data.length > 1 && (
             <polyline
               fill="none"
-              stroke="#34d399"
-              strokeWidth={2.4}
+              stroke="#059669"
+              strokeWidth={2.2}
               strokeLinejoin="round"
               points={scorePoints}
               clipPath={`url(#${aboveClipId})`}
@@ -305,9 +296,9 @@ export default function ConcentrationChart({
             <circle
               cx={toX(data[data.length - 1].time)}
               cy={toY(data[data.length - 1].concentration_score)}
-              r={3.5}
+              r={3}
               fill={
-                data[data.length - 1].is_concentrated ? "#34d399" : "#94a3b8"
+                data[data.length - 1].is_concentrated ? "#059669" : "#64748B"
               }
             />
           )}
@@ -319,16 +310,16 @@ export default function ConcentrationChart({
                 y1={PAD.top}
                 x2={toX(hoveredPoint.time)}
                 y2={baselineY}
-                stroke="#cbd5e1"
+                stroke="#94A3B8"
                 strokeWidth={1}
                 strokeDasharray="2 2"
               />
               <circle
                 cx={toX(hoveredPoint.time)}
                 cy={toY(hoveredPoint.concentration_score)}
-                r={4}
-                fill={hoveredPoint.is_concentrated ? "#34d399" : "#cbd5e1"}
-                stroke="#0f172a"
+                r={3.8}
+                fill={hoveredPoint.is_concentrated ? "#059669" : "#64748B"}
+                stroke="#FFFFFF"
                 strokeWidth={1.5}
               />
             </g>
@@ -337,27 +328,27 @@ export default function ConcentrationChart({
 
         {hoveredPoint && (
           <div
-            className="pointer-events-none absolute top-1 z-20 -translate-x-1/2 rounded-[6px] border border-[#475569] bg-[#0f172a]/95 px-2 py-1 text-[10px] font-mono tabular-nums text-[#f1f5f9] shadow-xl whitespace-nowrap"
+            className="pointer-events-none absolute top-1 z-20 -translate-x-1/2 rounded-[6px] border border-[#E2E8F0] bg-[#FFFFFF] px-2 py-1 text-[10px] font-mono tabular-nums text-[#0F172A] whitespace-nowrap"
             style={{
               left: `${clampTooltipLeftPct(toX(hoveredPoint.time), width)}%`,
             }}
           >
             <div className="flex items-center justify-between gap-2.5 font-semibold">
-              <span className="text-[#94a3b8]">
+              <span className="text-[#64748B]">
                 {formatElapsedMmSs(hoveredPoint.time)}
               </span>
               <span
                 className={
                   hoveredPoint.is_concentrated
-                    ? "text-[#6ee7b7]"
-                    : "text-[#cbd5e1]"
+                    ? "text-[#047857]"
+                    : "text-[#0F172A]"
                 }
               >
                 {hoveredPoint.concentration_score.toFixed(3)} (
                 {hoveredPoint.is_concentrated ? "集中" : "非集中"})
               </span>
             </div>
-            <div className="text-[9px] text-[#94a3b8] mt-0.5">
+            <div className="text-[9px] text-[#64748B] mt-0.5">
               Vis: {hoveredPoint.visual_score.toFixed(3)} | Vit:{" "}
               {hoveredPoint.vital_score !== null
                 ? hoveredPoint.vital_score.toFixed(3)
@@ -369,7 +360,7 @@ export default function ConcentrationChart({
 
         {data.length === 0 && (
           <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-            <span className="text-[11px] text-[#94a3b8]">
+            <span className="text-[11px] text-[#64748B]">
               15秒ウォームアップ後に集中度推論を開始します
             </span>
           </div>
@@ -377,7 +368,7 @@ export default function ConcentrationChart({
       </div>
 
       {latestPrediction && (
-        <div className="shrink-0 flex flex-wrap items-center justify-between text-[10px] text-[#94a3b8] font-mono tabular-nums border-t border-[#334155]/70 pt-1">
+        <div className="shrink-0 flex flex-wrap items-center justify-between text-[10px] text-[#64748B] font-mono tabular-nums border-t border-[#E2E8F0] pt-1">
           <span>Visual: {latestPrediction.details.visual_score.toFixed(3)}</span>
           <span>
             Vital:{" "}

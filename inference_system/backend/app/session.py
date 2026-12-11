@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from collections import deque
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Callable, Mapping, Optional, Sequence
+from typing import Any, Callable, Deque, Mapping, Optional, Sequence
 
 import numpy as np
 
@@ -21,6 +23,7 @@ from inference_system.backend.app.preprocessor import (
     VISUAL_6_COLS,
     build_active_timeline,
     compute_calibration_baseline,
+    flatten_ws_frame,
 )
 from inference_system.backend.app.schemas import (
     ErrorMessage,
@@ -54,10 +57,10 @@ class SessionConfig:
 def _resolve_bpm_outputs(
     raw_bpm: float, snr_db: float
 ) -> tuple[Optional[float], Optional[float]]:
-    """Return ``(display_bpm, unmasked_raw_bpm)`` guarding display values on low SNR or out-of-range BPM."""
+    """Return ``(display_bpm, unmasked_raw_bpm)`` guarding display values outside physiological [45, 150] BPM."""
+    _ = snr_db  # SNR quality is shown separately in HeaderBar without hiding normal 45-150 BPM readings.
     unmasked = round(float(raw_bpm), 3) if np.isfinite(raw_bpm) else None
-    valid_snr = np.isfinite(snr_db) and float(snr_db) >= 0.0
-    if unmasked is not None and valid_snr and 45.0 <= unmasked <= 150.0:
+    if unmasked is not None and 45.0 <= unmasked <= 150.0:
         return unmasked, unmasked
     return None, unmasked
 
@@ -97,8 +100,8 @@ class InferenceSession:
         self.mean_landmarks: Optional[dict[str, Any]] = None
         self.calib_dict: dict[str, float] = {}
 
-        # Ring buffer state
-        self.frames: list[dict[str, Any]] = []
+        # Ring buffer state (M-4: compact deque storing only time, has_face, and pre-flattened _flat)
+        self.frames: Deque[dict[str, Any]] = deque()
         self._t0_perf_ms: Optional[float] = None
         self._t0_epoch_ms: Optional[float] = None
         self._first_stream_time_sec: Optional[float] = None
@@ -115,6 +118,9 @@ class InferenceSession:
         # Face-missing EMA reset tracking (only advances while camera is ON / unpaused)
         self.face_missing_since_sec: Optional[float] = None
         self._ema_reset_in_current_gap: bool = False
+        # M-1: Thread-safe lock + reset epoch guarding predictor across event loop & worker thread
+        self._predictor_lock = threading.Lock()
+        self._ema_reset_epoch: int = 0
 
         # Cadence control
         self.last_infer_active_sec: Optional[float] = None
@@ -212,7 +218,10 @@ class InferenceSession:
         """Reset predictor EMA if camera is ON and face stays undetected > 5 seconds."""
         for f in sorted_frames:
             t_sec = float(f["time"])
-            if f.get("landmarks") is not None:
+            has_face = f.get("has_face")
+            if has_face is None:
+                has_face = f.get("landmarks") is not None
+            if has_face:
                 self.face_missing_since_sec = None
                 self._ema_reset_in_current_gap = False
             else:
@@ -223,45 +232,65 @@ class InferenceSession:
                     and (t_sec - self.face_missing_since_sec)
                     > self.config.face_missing_reset_sec
                 ):
-                    self.predictor.reset_ema()
+                    with self._predictor_lock:
+                        self.predictor.reset_ema()
+                        self._ema_reset_epoch += 1
                     self._ema_reset_in_current_gap = True
 
-    def _trim_ring_buffer(self) -> None:
-        """Retain up to ``buffer_max_sec`` of active timeline frames cleanly."""
-        if len(self.frames) < 2:
-            return
+    def _trim_ring_buffer(self) -> float:
+        """Retain up to ``buffer_max_sec`` of active timeline frames cleanly.
 
-        raw_times = np.array([float(f["time"]) for f in self.frames], dtype=np.float64)
+        Returns the current active elapsed span across the retained ring buffer.
+        """
+        if len(self.frames) < 2:
+            return 0.0
+
+        # Fast-path O(removed) popleft when there are no active pause intervals inside the buffer.
+        if not self.pause_intervals:
+            newest_t = float(self.frames[-1]["time"])
+            cutoff_t = newest_t - self.config.buffer_max_sec
+            while len(self.frames) > 2 and float(self.frames[0]["time"]) < cutoff_t:
+                self.frames.popleft()
+            return max(0.0, newest_t - float(self.frames[0]["time"]))
+
+        raw_times = np.fromiter(
+            (float(f["time"]) for f in self.frames),
+            dtype=np.float64,
+            count=len(self.frames),
+        )
         keep_mask, active_times = build_active_timeline(raw_times, self.pause_intervals)
         if len(active_times) < 2:
-            return
+            return 0.0
 
         active_span = float(active_times[-1] - active_times[0])
         if active_span <= self.config.buffer_max_sec:
-            return
+            return active_span
 
         cutoff_active = float(active_times[-1] - self.config.buffer_max_sec)
         first_keep_active_idx = int(np.searchsorted(active_times, cutoff_active, side="left"))
         kept_raw_indices = np.flatnonzero(keep_mask)
         if first_keep_active_idx >= len(kept_raw_indices):
-            return
+            return active_span
 
         cutoff_raw_time = float(raw_times[kept_raw_indices[first_keep_active_idx]])
-        self.frames = [f for f in self.frames if float(f["time"]) >= cutoff_raw_time]
+        while self.frames and float(self.frames[0]["time"]) < cutoff_raw_time:
+            self.frames.popleft()
         # Prune pause intervals that ended completely before the retained buffer window.
         self.pause_intervals = [
             (s, e) for (s, e) in self.pause_intervals if e > cutoff_raw_time
         ]
+        return float(active_times[-1] - active_times[first_keep_active_idx])
 
     def add_frames(self, incoming: Sequence[FramePayload | Mapping[str, Any]]) -> float:
-        """Append incoming micro-batch frames, sort ascending, update streaks, and trim buffer.
+        """Append incoming micro-batch frames, keep ascending order, update streaks, and trim buffer.
 
-        Returns the current active elapsed session duration in seconds.
+        Uses an O(k) monotonic fast-path (M-4) and stores only compact pre-flattened rows
+        to halve per-session memory footprint and minimize asyncio event-loop work.
         """
         if self.is_paused:
             return self.latest_active_elapsed_sec
 
-        added_dicts: list[dict[str, Any]] = []
+        added_compact: list[dict[str, Any]] = []
         for item in incoming:
             raw_dict = (
                 item.model_dump(by_alias=False)
@@ -270,41 +299,60 @@ class InferenceSession:
             )
             t_sec = self._resolve_stream_time_sec(raw_dict)
             raw_dict["time"] = t_sec
-            added_dicts.append(raw_dict)
+            has_face = raw_dict.get("landmarks") is not None
+            flat_row = raw_dict["_flat"] if "_flat" in raw_dict else flatten_ws_frame(raw_dict)
+            added_compact.append(
+                {
+                    "time": t_sec,
+                    "has_face": has_face,
+                    "_flat": flat_row,
+                }
+            )
 
-        if not added_dicts:
+        if not added_compact:
             return self.latest_active_elapsed_sec
 
-        added_dicts.sort(key=lambda f: float(f["time"]))
-        self._last_frame_stream_sec = float(added_dicts[-1]["time"])
-        self._update_face_missing_streak(added_dicts)
+        # Sort only the tiny incoming batch (typically 5 frames) and deduplicate within it.
+        if len(added_compact) > 1:
+            added_compact.sort(key=lambda f: float(f["time"]))
+            batch_deduped: list[dict[str, Any]] = []
+            for f in added_compact:
+                if batch_deduped and abs(float(f["time"]) - float(batch_deduped[-1]["time"])) <= 1e-9:
+                    batch_deduped[-1] = f
+                else:
+                    batch_deduped.append(f)
+            added_compact = batch_deduped
 
-        self.frames.extend(added_dicts)
-        self.frames.sort(key=lambda f: float(f["time"]))
+        self._last_frame_stream_sec = float(added_compact[-1]["time"])
+        self._update_face_missing_streak(added_compact)
 
-        # Deduplicate exact identical timestamps, preferring the latest arrival.
-        deduped: list[dict[str, Any]] = []
-        for f in self.frames:
-            if deduped and abs(float(f["time"]) - float(deduped[-1]["time"])) <= 1e-9:
-                deduped[-1] = f
-            else:
-                deduped.append(f)
-        self.frames = deduped
+        # Monotonic O(k) fast-path: common case where incoming batch arrives strictly after tail.
+        if not self.frames or float(added_compact[0]["time"]) > float(self.frames[-1]["time"]) + 1e-9:
+            self.frames.extend(added_compact)
+        else:
+            # Out-of-order / duplicate timestamp fallback: merge, sort, and deduplicate.
+            merged = list(self.frames)
+            merged.extend(added_compact)
+            merged.sort(key=lambda f: float(f["time"]))
+            deduped: list[dict[str, Any]] = []
+            for f in merged:
+                if deduped and abs(float(f["time"]) - float(deduped[-1]["time"])) <= 1e-9:
+                    deduped[-1] = f
+                else:
+                    deduped.append(f)
+            self.frames = deque(deduped)
 
-        self._trim_ring_buffer()
+        active_span = self._trim_ring_buffer()
 
-        if self.frames:
-            raw_times = np.array([float(f["time"]) for f in self.frames], dtype=np.float64)
-            _, active_times = build_active_timeline(raw_times, self.pause_intervals)
-            if len(active_times) > 1:
-                self.latest_active_elapsed_sec = float(active_times[-1] - active_times[0])
-            elif self._first_stream_time_sec is not None:
-                self.latest_active_elapsed_sec = max(
-                    0.0,
-                    float(self.frames[-1]["time"])
-                    - self._first_stream_time_sec
-                    - self.total_paused_ms / 1000.0,
-                )
+        if len(self.frames) > 1:
+            self.latest_active_elapsed_sec = active_span
+        elif self.frames and self._first_stream_time_sec is not None:
+            self.latest_active_elapsed_sec = max(
+                0.0,
+                float(self.frames[-1]["time"])
+                - self._first_stream_time_sec
+                - self.total_paused_ms / 1000.0,
+            )
 
         return self.latest_active_elapsed_sec
 
@@ -336,24 +384,35 @@ class InferenceSession:
             - (self.total_paused_ms / 1000.0),
         )
 
-    def step(
-        self,
-    ) -> WarmupMessage | WarningMessage | PredictionMessage | ErrorMessage:
-        """Run preprocessing + ONNX/model inference on current ring buffer synchronously.
-
-        Designed to be invoked inside ``asyncio.to_thread`` from the WebSocket loop.
-        """
-        t_start = time.perf_counter()
+    def snapshot_for_step(self) -> dict[str, Any]:
+        """Capture an immutable snapshot on the event loop for thread/process-safe inference."""
         cum_active_sec = self._current_cumulative_active_sec()
         self.last_infer_active_sec = cum_active_sec
+        frames_copy = list(self.frames)
+        flat_rows = [
+            f["_flat"] if "_flat" in f else flatten_ws_frame(f)
+            for f in frames_copy
+        ]
+        with self._predictor_lock:
+            ema_reset_epoch = self._ema_reset_epoch
+        return {
+            "frames": frames_copy,
+            "flat_rows": flat_rows,
+            "mean_landmarks": dict(self.mean_landmarks) if self.mean_landmarks is not None else None,
+            "calib_dict": dict(self.calib_dict) if self.calib_dict else None,
+            "pause_intervals": list(self.pause_intervals),
+            "cum_active_sec": cum_active_sec,
+            "ema_reset_epoch": ema_reset_epoch,
+        }
 
-        pre: PreprocessResult = self.preprocessor.process_frames(
-            frames=self.frames,
-            mean_landmarks=self.mean_landmarks,
-            calib_dict=self.calib_dict if self.calib_dict else None,
-            pause_intervals=self.pause_intervals,
-        )
-
+    def finish_step_from_preprocess(
+        self,
+        pre: PreprocessResult,
+        cum_active_sec: float,
+        t_start: float,
+        snapshot_ema_reset_epoch: Optional[int] = None,
+    ) -> WarmupMessage | WarningMessage | PredictionMessage | ErrorMessage:
+        """Complete stateful ONNX/RF/XGB/Meta inference from a PreprocessResult."""
         if pre.warning_code == "LOW_FACE_DETECTION_RATE":
             return WarningMessage(
                 code="LOW_FACE_DETECTION_RATE",
@@ -366,7 +425,16 @@ class InferenceSession:
                 required_sec=self.config.window_sec,
             )
 
-        pred: PredictionOutput = self.predictor.predict(pre)
+        # M-1: Guard stateful Welford/EMA prediction against concurrent reset_ema() on event loop.
+        with self._predictor_lock:
+            pred: PredictionOutput = self.predictor.predict(pre)
+            if (
+                snapshot_ema_reset_epoch is not None
+                and self._ema_reset_epoch != snapshot_ema_reset_epoch
+            ):
+                # A >5s face-missing EMA reset occurred while preprocessing was in flight;
+                # keep EMA reset so stale pre-gap scores do not re-seed it.
+                self.predictor.reset_ema()
         inference_ms = (time.perf_counter() - t_start) * 1000.0
 
         features_dict = {
@@ -406,3 +474,44 @@ class InferenceSession:
             ),
             inference_ms=round(float(inference_ms), 3),
         )
+
+    def step_from_snapshot(
+        self,
+        snapshot: Mapping[str, Any],
+    ) -> WarmupMessage | WarningMessage | PredictionMessage | ErrorMessage:
+        """Run preprocessing + ONNX/model inference on a previously captured snapshot."""
+        t_start = time.perf_counter()
+        cum_active_sec = float(snapshot["cum_active_sec"])
+
+        if "flat_rows" in snapshot:
+            pre: PreprocessResult = self.preprocessor.process_frames(
+                frames=snapshot["flat_rows"],
+                mean_landmarks=snapshot["mean_landmarks"],
+                calib_dict=snapshot["calib_dict"],
+                pause_intervals=snapshot["pause_intervals"],
+                pre_flattened=True,
+            )
+        else:
+            pre = self.preprocessor.process_frames(
+                frames=snapshot["frames"],
+                mean_landmarks=snapshot["mean_landmarks"],
+                calib_dict=snapshot["calib_dict"],
+                pause_intervals=snapshot["pause_intervals"],
+            )
+
+        return self.finish_step_from_preprocess(
+            pre,
+            cum_active_sec,
+            t_start,
+            snapshot_ema_reset_epoch=snapshot.get("ema_reset_epoch"),
+        )
+
+    def step(
+        self,
+    ) -> WarmupMessage | WarningMessage | PredictionMessage | ErrorMessage:
+        """Run preprocessing + ONNX/model inference on current ring buffer synchronously.
+
+        Designed to be invoked inside ``asyncio.to_thread`` from the WebSocket loop.
+        """
+        snapshot = self.snapshot_for_step()
+        return self.step_from_snapshot(snapshot)
