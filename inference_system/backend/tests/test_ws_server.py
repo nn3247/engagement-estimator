@@ -199,3 +199,28 @@ def test_ws_full_lifecycle_warmup_pause_resume_and_predictions(
             assert isinstance(full_pred["details"]["snr_db"], float)
             assert isinstance(full_pred["details"]["raw_bpm"], float)
             assert 0.0 <= full_pred["concentration_score"] <= 1.0
+
+
+def test_ws_first_frame_auth_and_batch_size_cap(bundle: ModelBundle) -> None:
+    """Verify M-2 first-frame auth (no query JWT) and M-3 max_length frame batch cap."""
+    app = create_app(
+        token_verifier=_mock_verifier,
+        bundle_override=bundle,
+        preprocess_workers=0,
+    )
+    with TestClient(app) as client:
+        with client.websocket_connect(
+            "/ws/infer",
+            headers={"Origin": "http://localhost:3000"},
+        ) as ws:
+            ws.send_json({"type": "auth", "token": "valid-token"})
+            ready = ws.receive_json()
+            assert ready["type"] == "ready"
+            assert ready["uid"] == "test_user_1"
+
+            # Exceeding MAX_FRAMES_PER_BATCH (1000) must return non-fatal VALIDATION_ERROR.
+            oversized = [_make_frame(i * 0.04) for i in range(1001)]
+            ws.send_json({"type": "frames", "frames": oversized})
+            verr = ws.receive_json()
+            assert verr["type"] == "error"
+            assert verr["code"] == "VALIDATION_ERROR"

@@ -22,60 +22,61 @@ interface HeaderBarProps {
   onExportCsv: () => void;
 }
 
+type BadgeTone = "idle" | "active" | "warn" | "error";
+
+const BADGE_TONE_CLASSES: Record<BadgeTone, string> = {
+  idle: "bg-[#F1F5F9] text-[#475569]",
+  active: "bg-[#ECFDF5] text-[#047857]",
+  warn: "bg-[#FFFBEB] text-[#B45309]",
+  error: "bg-[#FFF1F2] text-[#BE123C]",
+};
+
 const PHASE_LABELS: Record<
   SessionPhase,
-  { text: string; color: string; dotColor: string; pulse?: boolean }
+  { text: string; tone: BadgeTone; dotColor: string; pulse?: boolean }
 > = {
   idle: {
-    text: "待機中",
-    color: "bg-[#172234] text-[#cbd5e1] border-[#334155]",
-    dotColor: "bg-[#94a3b8]",
+    text: "待機",
+    tone: "idle",
+    dotColor: "bg-[#94A3B8]",
   },
   connecting: {
     text: "接続中",
-    color: "bg-[#123c49] text-[#22d3ee] border-[#22d3ee]/30",
-    dotColor: "bg-[#22d3ee]",
+    tone: "active",
+    dotColor: "bg-[#059669]",
     pulse: true,
   },
   calibrating: {
     text: "キャリブレーション中",
-    color: "bg-[#12352f] text-[#6ee7b7] border-[#34d399]/50",
-    dotColor: "bg-[#34d399]",
+    tone: "active",
+    dotColor: "bg-[#059669]",
     pulse: true,
   },
   warmup: {
     text: "ウォームアップ中",
-    color: "bg-amber-500/15 text-amber-300 border-amber-500/30",
-    dotColor: "bg-amber-400",
+    tone: "warn",
+    dotColor: "bg-[#D97706]",
     pulse: true,
   },
   visual_only: {
     text: "暫定推論中 (Visual)",
-    color: "bg-[#12352f] text-[#6ee7b7] border-[#16463d]",
-    dotColor: "bg-[#6ee7b7]",
-    pulse: true,
+    tone: "active",
+    dotColor: "bg-[#059669]",
   },
   full_fusion: {
     text: "推論中 / 接続済み",
-    color: "bg-[#12352f] text-[#6ee7b7] border-[#16463d]",
-    dotColor: "bg-[#6ee7b7]",
-    pulse: true,
+    tone: "active",
+    dotColor: "bg-[#059669]",
   },
   paused: {
     text: "停止中（再開可）",
-    color: "bg-orange-500/15 text-orange-300 border-orange-500/30",
-    dotColor: "bg-orange-400",
-  },
-  reconnecting: {
-    text: "再接続中...",
-    color: "bg-yellow-500/15 text-yellow-300 border-yellow-500/30",
-    dotColor: "bg-yellow-400",
-    pulse: true,
+    tone: "warn",
+    dotColor: "bg-[#D97706]",
   },
   error: {
     text: "エラー",
-    color: "bg-[#b83c4c]/20 text-[#fda4af] border-[#b83c4c]/50",
-    dotColor: "bg-[#fda4af]",
+    tone: "error",
+    dotColor: "bg-[#E11D48]",
   },
 };
 
@@ -106,13 +107,13 @@ export default function HeaderBar({
       : isFaceDetected
         ? "安定"
         : "未検出";
-  const faceStatusColor = isCameraPaused
-    ? "text-orange-300"
+  const faceTone: BadgeTone = isCameraPaused
+    ? "warn"
     : !isStreaming
-      ? "text-[#94a3b8]"
+      ? "idle"
       : isFaceDetected
-        ? "text-[#6ee7b7]"
-        : "text-[#fda4af]";
+        ? "active"
+        : "error";
 
   const hasValidSnr =
     latestSnrDb !== null &&
@@ -120,58 +121,53 @@ export default function HeaderBar({
     latestSnrDb > -90.0;
 
   let rppgStatusLabel = "待機";
-  let rppgStatusColor = "text-[#94a3b8]";
+  let rppgTone: BadgeTone = "idle";
   if (isCameraPaused) {
     rppgStatusLabel = "一時停止";
-    rppgStatusColor = "text-orange-300";
+    rppgTone = "warn";
   } else if (isInferring) {
     if (!hasValidSnr) {
       rppgStatusLabel = "算出不可";
-      rppgStatusColor = "text-[#94a3b8]";
+      rppgTone = "idle";
     } else if (latestSnrDb >= 3.0) {
       rppgStatusLabel = "良好";
-      rppgStatusColor = "text-[#6ee7b7]";
+      rppgTone = "active";
     } else if (latestSnrDb >= 0.0) {
       rppgStatusLabel = "注意";
-      rppgStatusColor = "text-amber-300";
+      rppgTone = "warn";
     } else {
       rppgStatusLabel = "不良";
-      rppgStatusColor = "text-[#fda4af]";
+      rppgTone = "error";
     }
   }
 
+  const apiLabel =
+    backendWarmupState === "ready"
+      ? "稼働中"
+      : backendWarmupState === "warming"
+        ? "準備中"
+        : "待機";
+  const apiTone: BadgeTone =
+    backendWarmupState === "ready"
+      ? "active"
+      : backendWarmupState === "warming"
+        ? "warn"
+        : "idle";
+
   return (
-    <header className="shrink-0 w-full bg-[#0f172a] border-b border-[#334155] shadow-[0_2px_4px_0_rgba(0,0,0,0.25)] px-4 py-1.5 z-40">
-      <div className="max-w-[1600px] mx-auto flex flex-wrap items-center justify-between gap-2">
-        {/* Left: Brand Title & Connection Status Pill */}
+    <header className="shrink-0 w-full bg-[#FFFFFF] border-b border-[#E2E8F0] px-3 sm:px-4 py-2 z-40 text-[#0F172A]">
+      <div className="max-w-[1600px] mx-auto flex flex-wrap items-center justify-between gap-2.5">
+        {/* Left: Brand Title & Session Status Badge */}
         <div className="flex items-center gap-2.5">
-          <div className="flex items-center gap-2">
-            <div className="w-7 h-7 rounded-[7px] bg-[#123c49] flex items-center justify-center shrink-0">
-              <svg
-                className="w-[18px] h-[18px] text-[#22d3ee]"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth={2}
-                aria-hidden="true"
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  d="M3 12h3.5l2.5-6 4 12 2.5-6H21"
-                />
-              </svg>
-            </div>
-            <h1 className="text-[15px] sm:text-[16px] font-bold tracking-tight text-[#f1f5f9] whitespace-nowrap">
-              リアルタイム集中度モニタリング
-            </h1>
-          </div>
+          <h1 className="text-[14px] sm:text-[15px] font-bold tracking-tight text-[#0F172A] whitespace-nowrap">
+            リアルタイム集中度モニタリング
+          </h1>
 
           <span
-            className={`px-2.5 py-0.5 text-[11px] font-medium rounded-full border inline-flex items-center gap-1.5 whitespace-nowrap ${badge.color}`}
+            className={`px-2 py-0.5 rounded-[6px] text-[11px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap ${BADGE_TONE_CLASSES[badge.tone]}`}
           >
             <span
-              className={`w-1.5 h-1.5 rounded-full ${badge.dotColor} ${
+              className={`w-[6px] h-[6px] rounded-full ${badge.dotColor} ${
                 badge.pulse ? "animate-pulse" : ""
               }`}
             />
@@ -179,70 +175,59 @@ export default function HeaderBar({
           </span>
         </div>
 
-        {/* Center: Compact single-row Signal Quality pills */}
-        <div className="hidden xl:flex items-center gap-2 text-[11px]">
-          <div className="bg-[#172234] border border-[#334155]/70 rounded-[6px] px-2.5 py-1 flex items-center gap-2">
-            <span className="text-[#94a3b8]">顔トラッキング</span>
-            <span className={`font-semibold ${faceStatusColor}`}>
-              {faceStatusLabel}
-            </span>
+        {/* Center: Unified Status Badges & Elapsed Time */}
+        <div
+          className="flex flex-wrap items-center gap-1.5 text-[11px]"
+          aria-label="計測ステータス"
+        >
+          <span
+            className={`hidden xl:inline-flex items-center gap-1 px-2 py-0.5 rounded-[6px] font-medium whitespace-nowrap ${BADGE_TONE_CLASSES[faceTone]}`}
+          >
+            <span>顔トラッキング: {faceStatusLabel}</span>
             {validFrameRatio !== null && (
-              <span className="text-[10px] text-[#94a3b8] font-mono tabular-nums">
+              <span className="text-[10px] font-mono tabular-nums opacity-80">
                 ({(validFrameRatio * 100).toFixed(0)}%)
               </span>
             )}
-          </div>
+          </span>
 
-          <div className="bg-[#172234] border border-[#334155]/70 rounded-[6px] px-2.5 py-1 flex items-center gap-2">
-            <span className="text-[#94a3b8]">rPPG</span>
-            <span className={`font-semibold ${rppgStatusColor}`}>
-              {rppgStatusLabel}
-            </span>
+          <span
+            className={`hidden xl:inline-flex items-center gap-1 px-2 py-0.5 rounded-[6px] font-medium whitespace-nowrap ${BADGE_TONE_CLASSES[rppgTone]}`}
+          >
+            <span>rPPG: {rppgStatusLabel}</span>
             {hasValidSnr && (
-              <span className="text-[10px] text-[#94a3b8] font-mono tabular-nums">
+              <span className="text-[10px] font-mono tabular-nums opacity-80">
                 SNR {latestSnrDb.toFixed(1)} dB
               </span>
             )}
-          </div>
+          </span>
 
-          <div className="bg-[#172234] border border-[#334155]/70 rounded-[6px] px-2.5 py-1 flex items-center gap-2">
-            <span className="text-[#94a3b8]">経過</span>
-            <span className="font-semibold font-mono tabular-nums text-[#f1f5f9]">
+          <span
+            className={`hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded-[6px] font-medium whitespace-nowrap ${BADGE_TONE_CLASSES[apiTone]}`}
+          >
+            API: {apiLabel}
+          </span>
+
+          <span className="hidden sm:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[6px] bg-[#F1F5F9] text-[#475569] font-medium whitespace-nowrap">
+            <span>経過</span>
+            <span className="font-semibold font-mono tabular-nums text-[#0F172A]">
               {formatElapsedMmSs(elapsedSec)}
             </span>
             {isCameraPaused && (
-              <span className="text-[10px] text-orange-300 font-mono tabular-nums">
+              <span className="text-[10px] text-[#B45309] font-mono tabular-nums">
                 (残り {formatElapsedMmSs(pauseRemainingSec)})
               </span>
             )}
-          </div>
+          </span>
         </div>
 
-        {/* Right: Backend API state & Manual CSV export button */}
-        <div className="flex items-center gap-2">
-          <span className="px-2 py-1 rounded-[6px] bg-[#172234] border border-[#334155] text-[10px] text-[#94a3b8] hidden sm:inline-flex items-center gap-1.5">
-            <span
-              className={`w-1.5 h-1.5 rounded-full ${
-                backendWarmupState === "ready"
-                  ? "bg-[#6ee7b7]"
-                  : backendWarmupState === "warming"
-                    ? "bg-[#22d3ee] animate-pulse"
-                    : "bg-amber-400"
-              }`}
-            />
-            API:{" "}
-            {backendWarmupState === "ready"
-              ? "Ready"
-              : backendWarmupState === "warming"
-                ? "Warming"
-                : "Standby"}
-          </span>
-
+        {/* Right: Manual CSV export button */}
+        <div className="flex items-center">
           <button
             type="button"
             onClick={onExportCsv}
             disabled={logCount === 0}
-            className="h-[30px] px-3 rounded-[6px] text-[12px] font-medium bg-[#1e293b] hover:bg-[#334155] text-[#cbd5e1] border border-[#475569] disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer tabular-nums whitespace-nowrap"
+            className="min-h-[44px] lg:min-h-[28px] lg:h-[28px] px-3 rounded-[8px] text-[11px] font-medium bg-[#FFFFFF] hover:bg-[#F8FAFC] text-[#0F172A] border border-[#E2E8F0] hover:border-[#CBD5E1] disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer font-mono tabular-nums whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2563EB]"
             title="検証用推論ログをCSV形式で手動ダウンロードします"
           >
             検証ログ CSV ({logCount})

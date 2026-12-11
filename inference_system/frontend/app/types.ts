@@ -175,7 +175,6 @@ export type SessionPhase =
   | "visual_only"
   | "full_fusion"
   | "paused"
-  | "reconnecting"
   | "error";
 
 export type BackendWarmupState = "idle" | "warming" | "ready" | "error";

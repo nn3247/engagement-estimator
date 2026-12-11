@@ -1,6 +1,6 @@
 // ============================================================
 // hooks/useInferenceSession.ts
-// 25fps MediaPipe抽出・5秒キャリブレーション・5フレームWS送信・pause/resume・自動再接続管理 Hook
+// 25fps MediaPipe抽出・5秒キャリブレーション・5フレームWS送信・pause/resume 管理 Hook
 // ============================================================
 
 "use client";
@@ -32,7 +32,6 @@ const CALIBRATION_DURATION_SEC = 5.0;
 const PAUSE_TIMEOUT_SEC = 300; // 5分間無再開で自動切断
 const HEARTBEAT_INTERVAL_MS = 20_000;
 const CHART_HISTORY_MAX_POINTS = 120; // 直近120秒（1秒ストライド=120点）
-const MAX_RECONNECT_ATTEMPTS = 5;
 
 export interface UseInferenceSessionOptions {
   videoRef: React.RefObject<HTMLVideoElement | null>;
@@ -55,7 +54,8 @@ export interface UseInferenceSessionResult {
   backendWarmupState: BackendWarmupState;
   latestPrediction: WsPredictionMessage | null;
   chartHistory: ChartPoint[];
-  verificationLogs: VerificationLogRow[];
+  logCount: number;
+  getVerificationLogs: () => readonly VerificationLogRow[];
   serverWarning: string | null;
   errorMessage: string | null;
   sessionId: string | null;
@@ -90,9 +90,8 @@ export function useInferenceSession({
   const [latestPrediction, setLatestPrediction] =
     useState<WsPredictionMessage | null>(null);
   const [chartHistory, setChartHistory] = useState<ChartPoint[]>([]);
-  const [verificationLogs, setVerificationLogs] = useState<
-    VerificationLogRow[]
-  >([]);
+  const [logCount, setLogCount] = useState(0);
+  const verificationLogsRef = useRef<VerificationLogRow[]>([]);
   const [serverWarning, setServerWarning] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [sessionId, setSessionId] = useState<string | null>(null);
@@ -101,12 +100,11 @@ export function useInferenceSession({
 
   // Mutable refs for 25fps rAF loop & WebSocket lifecycle
   const wsRef = useRef<WebSocket | null>(null);
+  const wsEpochRef = useRef(0);
   const rafRef = useRef<number | null>(null);
   const phaseRef = useRef<SessionPhase>("idle");
   const isPausedRef = useRef(false);
   const intentionalCloseRef = useRef(false);
-  const reconnectAttemptsRef = useRef(0);
-  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const heartbeatTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const pauseCountdownTimerRef = useRef<ReturnType<typeof setInterval> | null>(
     null
@@ -148,10 +146,6 @@ export function useInferenceSession({
     if (pauseCountdownTimerRef.current !== null) {
       clearInterval(pauseCountdownTimerRef.current);
       pauseCountdownTimerRef.current = null;
-    }
-    if (reconnectTimerRef.current !== null) {
-      clearTimeout(reconnectTimerRef.current);
-      reconnectTimerRef.current = null;
     }
   }, []);
 
@@ -363,209 +357,209 @@ export function useInferenceSession({
   }, []);
 
   const closeActiveWebSocket = useCallback(() => {
+    wsEpochRef.current += 1;
     intentionalCloseRef.current = true;
     clearTimers();
-    if (wsRef.current) {
+    const ws = wsRef.current;
+    wsRef.current = null;
+    if (ws) {
       try {
         if (
-          wsRef.current.readyState === WebSocket.OPEN ||
-          wsRef.current.readyState === WebSocket.CONNECTING
+          ws.readyState === WebSocket.OPEN ||
+          ws.readyState === WebSocket.CONNECTING
         ) {
-          wsRef.current.close(1000, "Client closed session");
+          ws.close(1000, "Client closed session");
         }
       } catch {
         // ignore close error
       }
-      wsRef.current = null;
     }
   }, [clearTimers]);
 
-  const connectWebSocketRef = useRef<
-    ((isReconnect: boolean) => Promise<void>) | null
-  >(null);
+  const connectWebSocket = useCallback(async () => {
+    const myEpoch = ++wsEpochRef.current;
+    updatePhase("connecting");
+    setErrorMessage(null);
 
-  const connectWebSocket = useCallback(
-    async (isReconnect: boolean) => {
-      updatePhase(isReconnect ? "reconnecting" : "connecting");
-      setErrorMessage(null);
+    let token = "";
+    try {
+      token = await getIdToken(false);
+    } catch (err) {
+      if (wsEpochRef.current !== myEpoch) {
+        return;
+      }
+      console.error("[WS] Firebase トークン取得失敗:", err);
+      stopCamera();
+      setErrorMessage("Firebase 認証トークンの取得に失敗しました");
+      updatePhase("error");
+      return;
+    }
 
-      let token = "";
+    if (wsEpochRef.current !== myEpoch) {
+      return;
+    }
+
+    // M-2: JWT を URL クエリ (?token=...) に埋め込まず、接続直後の初回 auth フレームで送信する
+    // （uvicorn / Cloud Run アクセスログへのトークン平文記録を防止）
+    const url = getBackendWsUrl();
+
+    const ws = new WebSocket(url);
+    wsRef.current = ws;
+    let hasHandledReady = false;
+
+    ws.onopen = () => {
+      if (wsRef.current !== ws || wsEpochRef.current !== myEpoch) {
+        return;
+      }
+      if (token) {
+        ws.send(JSON.stringify({ type: "auth", token }));
+      }
+      if (heartbeatTimerRef.current !== null) {
+        clearInterval(heartbeatTimerRef.current);
+      }
+      heartbeatTimerRef.current = setInterval(() => {
+        if (wsRef.current === ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: "ping", timestamp_ms: Date.now() }));
+        }
+      }, HEARTBEAT_INTERVAL_MS);
+    };
+
+    ws.onmessage = (evt) => {
+      if (wsRef.current !== ws || wsEpochRef.current !== myEpoch) {
+        return;
+      }
       try {
-        token = await getIdToken(isReconnect);
+        const msg = JSON.parse(String(evt.data)) as ServerWsMessage;
+        if (msg.type === "ready") {
+          if (hasHandledReady || cachedCalibrationRef.current !== null) {
+            return;
+          }
+          hasHandledReady = true;
+          setSessionId(msg.session_id);
+          setUid(msg.uid);
+          setWarmupRequiredSec(msg.warmup_sec);
+
+          calibFramesRef.current = [];
+          calibActiveAccumMsRef.current = 0;
+          calibLastTickMsRef.current = performance.now();
+          setCalibrationRemainingSec(CALIBRATION_DURATION_SEC);
+          updatePhase("calibrating");
+          startCaptureLoop();
+        } else if (msg.type === "status") {
+          setTotalPausedMs(msg.total_paused_ms);
+        } else if (msg.type === "warmup") {
+          setWarmupElapsedSec(msg.elapsed_sec);
+          setWarmupRequiredSec(msg.required_sec);
+          if (
+            !isPausedRef.current &&
+            phaseRef.current !== "visual_only" &&
+            phaseRef.current !== "full_fusion"
+          ) {
+            updatePhase("warmup");
+          }
+        } else if (msg.type === "prediction") {
+          setServerWarning(null);
+          setLatestPrediction(msg);
+          if (!isPausedRef.current) {
+            updatePhase(msg.inference_mode);
+          }
+          const point: ChartPoint = {
+            time: msg.time,
+            inference_mode: msg.inference_mode,
+            concentration_score: msg.concentration_score,
+            is_concentrated: msg.is_concentrated,
+            threshold: msg.threshold,
+            visual_score: msg.details.visual_score,
+            vital_score: msg.details.vital_score,
+            bpm: msg.bpm,
+            valid_frame_ratio: msg.details.valid_frame_ratio,
+            ear_ratio: msg.details.features.ear_ratio,
+            head_pitch_diff: msg.details.features.head_pitch_diff,
+            head_yaw_diff: msg.details.features.head_yaw_diff,
+            head_roll_diff: msg.details.features.head_roll_diff,
+            gaze_v_deg_diff: msg.details.features.gaze_v_deg_diff,
+            gaze_h_deg_diff: msg.details.features.gaze_h_deg_diff,
+            inference_ms: msg.inference_ms,
+          };
+          setChartHistory((prev) => {
+            if (prev.length > 0 && point.time <= prev[prev.length - 1].time) {
+              return prev;
+            }
+            const next = [...prev, point];
+            return next.length > CHART_HISTORY_MAX_POINTS
+              ? next.slice(next.length - CHART_HISTORY_MAX_POINTS)
+              : next;
+          });
+          const logRow: VerificationLogRow = {
+            ...point,
+            raw_bpm: msg.details.raw_bpm ?? msg.bpm,
+          };
+          // L-2: 毎秒の全件配列コピーを避け Ref へ O(1) 追記し、件数のみ state 更新する
+          verificationLogsRef.current.push(logRow);
+          setLogCount(verificationLogsRef.current.length);
+        } else if (msg.type === "warning") {
+          setServerWarning(msg.message);
+        } else if (msg.type === "error") {
+          setErrorMessage(`${msg.code}: ${msg.message}`);
+        }
       } catch (err) {
-        console.error("[WS] Firebase トークン取得失敗:", err);
-        setErrorMessage("Firebase 認証トークンの取得に失敗しました");
+        console.warn("[WS] メッセージ解析失敗:", err);
+      }
+    };
+
+    ws.onclose = (ev) => {
+      // 古いソケットの遅延 close イベントは無視する（現行セッション破壊・再キャリブレーション防止）
+      if (wsRef.current !== ws || wsEpochRef.current !== myEpoch) {
+        return;
+      }
+      if (heartbeatTimerRef.current !== null) {
+        clearInterval(heartbeatTimerRef.current);
+        heartbeatTimerRef.current = null;
+      }
+      wsRef.current = null;
+
+      if (intentionalCloseRef.current) {
+        return;
+      }
+
+      clearTimers();
+      stopCamera();
+      isPausedRef.current = false;
+      setIsCameraPaused(false);
+      setPauseRemainingSec(PAUSE_TIMEOUT_SEC);
+
+      // Pause Timeout (4008): 待機状態へ戻し、グラフ履歴・検証ログは保持する
+      if (ev.code === 4008) {
+        setServerWarning(
+          "一時停止が5分間続いたためサーバー接続を終了しました（検証ログは引き続きダウンロード可能です）。"
+        );
+        updatePhase("idle");
+        return;
+      }
+
+      // Auth / Origin (4001, 4003)
+      if (ev.code === 4001 || ev.code === 4003) {
+        setErrorMessage(
+          `サーバー接続が拒否または終了されました (code=${ev.code})`
+        );
         updatePhase("error");
         return;
       }
 
-      const baseWs = getBackendWsUrl();
-      const url = token
-        ? `${baseWs}?token=${encodeURIComponent(token)}`
-        : baseWs;
+      // 予期せぬ切断時は自動再接続・自動再キャリブレーションを行わず終了する（履歴・検証ログは保持）
+      setErrorMessage(
+        "推論サーバーとの接続が切断されました（グラフ履歴・検証ログは保持されています）。再測定する場合は「カメラ起動・測定開始」を押してください。"
+      );
+      updatePhase("error");
+    };
 
-      const ws = new WebSocket(url);
-      wsRef.current = ws;
-
-      ws.onopen = () => {
-        reconnectAttemptsRef.current = 0;
-        if (heartbeatTimerRef.current !== null) {
-          clearInterval(heartbeatTimerRef.current);
-        }
-        heartbeatTimerRef.current = setInterval(() => {
-          if (ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ type: "ping", timestamp_ms: Date.now() }));
-          }
-        }, HEARTBEAT_INTERVAL_MS);
-      };
-
-      ws.onmessage = (evt) => {
-        try {
-          const msg = JSON.parse(String(evt.data)) as ServerWsMessage;
-          if (msg.type === "ready") {
-            setSessionId(msg.session_id);
-            setUid(msg.uid);
-            setWarmupRequiredSec(msg.warmup_sec);
-
-            if (isReconnect && cachedCalibrationRef.current) {
-              // 再接続時はキャッシュ済みキャリブレーションを再送して即時復旧
-              ws.send(
-                JSON.stringify({
-                  type: "calibration",
-                  timestamp_ms: Date.now(),
-                  duration_sec: CALIBRATION_DURATION_SEC,
-                  frame_count: cachedCalibrationRef.current.frameCount,
-                  mean_landmarks: cachedCalibrationRef.current.meanLandmarks,
-                })
-              );
-              updatePhase(isPausedRef.current ? "paused" : "warmup");
-            } else {
-              calibFramesRef.current = [];
-              calibActiveAccumMsRef.current = 0;
-              calibLastTickMsRef.current = performance.now();
-              setCalibrationRemainingSec(CALIBRATION_DURATION_SEC);
-              updatePhase("calibrating");
-              startCaptureLoop();
-            }
-          } else if (msg.type === "status") {
-            setTotalPausedMs(msg.total_paused_ms);
-          } else if (msg.type === "warmup") {
-            setWarmupElapsedSec(msg.elapsed_sec);
-            setWarmupRequiredSec(msg.required_sec);
-            if (!isPausedRef.current) {
-              updatePhase("warmup");
-            }
-          } else if (msg.type === "prediction") {
-            setServerWarning(null);
-            setLatestPrediction(msg);
-            if (!isPausedRef.current) {
-              updatePhase(msg.inference_mode);
-            }
-            const point: ChartPoint = {
-              time: msg.time,
-              inference_mode: msg.inference_mode,
-              concentration_score: msg.concentration_score,
-              is_concentrated: msg.is_concentrated,
-              threshold: msg.threshold,
-              visual_score: msg.details.visual_score,
-              vital_score: msg.details.vital_score,
-              bpm: msg.bpm,
-              valid_frame_ratio: msg.details.valid_frame_ratio,
-              ear_ratio: msg.details.features.ear_ratio,
-              head_pitch_diff: msg.details.features.head_pitch_diff,
-              head_yaw_diff: msg.details.features.head_yaw_diff,
-              head_roll_diff: msg.details.features.head_roll_diff,
-              gaze_v_deg_diff: msg.details.features.gaze_v_deg_diff,
-              gaze_h_deg_diff: msg.details.features.gaze_h_deg_diff,
-              inference_ms: msg.inference_ms,
-            };
-            setChartHistory((prev) => {
-              const next = [...prev, point];
-              return next.length > CHART_HISTORY_MAX_POINTS
-                ? next.slice(next.length - CHART_HISTORY_MAX_POINTS)
-                : next;
-            });
-            const logRow: VerificationLogRow = {
-              ...point,
-              raw_bpm: msg.details.raw_bpm ?? msg.bpm,
-            };
-            setVerificationLogs((prev) => [...prev, logRow]);
-          } else if (msg.type === "warning") {
-            setServerWarning(msg.message);
-          } else if (msg.type === "error") {
-            setErrorMessage(`${msg.code}: ${msg.message}`);
-          }
-        } catch (err) {
-          console.warn("[WS] メッセージ解析失敗:", err);
-        }
-      };
-
-      ws.onclose = (ev) => {
-        if (heartbeatTimerRef.current !== null) {
-          clearInterval(heartbeatTimerRef.current);
-          heartbeatTimerRef.current = null;
-        }
-        wsRef.current = null;
-
-        if (intentionalCloseRef.current) {
-          return;
-        }
-
-        // Pause Timeout (4008): 待機状態へ戻し、検証ログは保持する
-        if (ev.code === 4008) {
-          clearTimers();
-          stopCamera();
-          isPausedRef.current = false;
-          setIsCameraPaused(false);
-          setPauseRemainingSec(PAUSE_TIMEOUT_SEC);
-          setServerWarning(
-            "一時停止が5分間続いたためサーバー接続を終了しました（検証ログは引き続きダウンロード可能です）。"
-          );
-          updatePhase("idle");
-          return;
-        }
-
-        // Auth / Origin (4001, 4003) は自動再接続しない
-        if (ev.code === 4001 || ev.code === 4003) {
-          clearTimers();
-          stopCamera();
-          isPausedRef.current = false;
-          setIsCameraPaused(false);
-          setErrorMessage(`サーバー接続が拒否または終了されました (code=${ev.code})`);
-          updatePhase("error");
-          return;
-        }
-
-        // 一時的なネットワーク断に対する指数バックオフ再接続
-        if (reconnectAttemptsRef.current < MAX_RECONNECT_ATTEMPTS) {
-          const attempt = reconnectAttemptsRef.current + 1;
-          reconnectAttemptsRef.current = attempt;
-          const backoffMs = Math.min(16_000, 1000 * 2 ** (attempt - 1));
-          updatePhase("reconnecting");
-          reconnectTimerRef.current = setTimeout(() => {
-            if (!intentionalCloseRef.current && connectWebSocketRef.current) {
-              connectWebSocketRef.current(true);
-            }
-          }, backoffMs);
-        } else {
-          stopCamera();
-          setErrorMessage(
-            "推論サーバーとの接続が切れ、再接続上限に達しました。"
-          );
-          updatePhase("error");
-        }
-      };
-
-      ws.onerror = () => {
-        // onclose で再接続またはエラーハンドリングを実行
-      };
-    },
-    [clearTimers, getIdToken, startCaptureLoop, stopCamera, updatePhase]
-  );
-
-  useEffect(() => {
-    connectWebSocketRef.current = connectWebSocket;
-  }, [connectWebSocket]);
+    ws.onerror = () => {
+      if (wsRef.current !== ws || wsEpochRef.current !== myEpoch) {
+        return;
+      }
+      // 切断処理は onclose で一元的に実行
+    };
+  }, [clearTimers, getIdToken, startCaptureLoop, stopCamera, updatePhase]);
 
   const startSession = useCallback(async () => {
     if (!isModelReady) {
@@ -578,13 +572,13 @@ export function useInferenceSession({
     stopCamera();
 
     intentionalCloseRef.current = false;
-    reconnectAttemptsRef.current = 0;
     isPausedRef.current = false;
     setIsCameraPaused(false);
     setPauseRemainingSec(PAUSE_TIMEOUT_SEC);
     setTotalPausedMs(0);
     setChartHistory([]);
-    setVerificationLogs([]);
+    verificationLogsRef.current = [];
+    setLogCount(0);
     setLatestPrediction(null);
     setServerWarning(null);
     setErrorMessage(null);
@@ -602,7 +596,7 @@ export function useInferenceSession({
       return;
     }
 
-    await connectWebSocket(false);
+    await connectWebSocket();
   }, [
     closeActiveWebSocket,
     connectWebSocket,
@@ -651,11 +645,13 @@ export function useInferenceSession({
             pauseCountdownTimerRef.current = null;
           }
           // 5分間無再開時はクライアント側からも切断してリソース解放（ログは保持）
+          wsEpochRef.current += 1;
           intentionalCloseRef.current = true;
-          if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-            wsRef.current.close(1000, "Client 5-minute pause timeout");
-          }
+          const activeWs = wsRef.current;
           wsRef.current = null;
+          if (activeWs && activeWs.readyState === WebSocket.OPEN) {
+            activeWs.close(1000, "Client 5-minute pause timeout");
+          }
           isPausedRef.current = false;
           setIsCameraPaused(false);
           setServerWarning(
@@ -674,6 +670,21 @@ export function useInferenceSession({
       return;
     }
 
+    // L-1: WebSocket 接続が生存 (OPEN) しているか事前検証し、切断済みなら安全にエラー終了する
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      clearTimers();
+      stopCamera();
+      isPausedRef.current = false;
+      setIsCameraPaused(false);
+      setPauseRemainingSec(PAUSE_TIMEOUT_SEC);
+      setErrorMessage(
+        "推論サーバーとの接続が既に切断されているため再開できません（グラフ履歴・検証ログは保持されています）。「カメラ起動・測定開始」から新しく開始してください。"
+      );
+      updatePhase("error");
+      return;
+    }
+
     if (pauseCountdownTimerRef.current !== null) {
       clearInterval(pauseCountdownTimerRef.current);
       pauseCountdownTimerRef.current = null;
@@ -685,15 +696,26 @@ export function useInferenceSession({
       return;
     }
 
+    // カメラ権限待機・起動中に WebSocket が切断された場合もガードする
+    if (wsRef.current !== ws || ws.readyState !== WebSocket.OPEN) {
+      clearTimers();
+      stopCamera();
+      isPausedRef.current = false;
+      setIsCameraPaused(false);
+      setPauseRemainingSec(PAUSE_TIMEOUT_SEC);
+      setErrorMessage(
+        "カメラ再起動中に推論サーバーとの接続が切断されました（グラフ履歴・検証ログは保持されています）。「カメラ起動・測定開始」から新しく開始してください。"
+      );
+      updatePhase("error");
+      return;
+    }
+
     setErrorMessage(null);
     isPausedRef.current = false;
     setIsCameraPaused(false);
     setPauseRemainingSec(PAUSE_TIMEOUT_SEC);
 
-    const ws = wsRef.current;
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ type: "resume", timestamp_ms: Date.now() }));
-    }
+    ws.send(JSON.stringify({ type: "resume", timestamp_ms: Date.now() }));
 
     if (cachedCalibrationRef.current) {
       updatePhase(latestPrediction ? latestPrediction.inference_mode : "warmup");
@@ -702,15 +724,30 @@ export function useInferenceSession({
       updatePhase("calibrating");
     }
     startCaptureLoop();
-  }, [latestPrediction, startCamera, startCaptureLoop, updatePhase]);
+  }, [
+    clearTimers,
+    latestPrediction,
+    startCamera,
+    startCaptureLoop,
+    stopCamera,
+    updatePhase,
+  ]);
+
+  const getVerificationLogs = useCallback(
+    (): readonly VerificationLogRow[] => verificationLogsRef.current,
+    []
+  );
 
   useEffect(() => {
     return () => {
+      wsEpochRef.current += 1;
       intentionalCloseRef.current = true;
       clearTimers();
-      if (wsRef.current) {
+      const ws = wsRef.current;
+      wsRef.current = null;
+      if (ws) {
         try {
-          wsRef.current.close(1000, "Component unmount");
+          ws.close(1000, "Component unmount");
         } catch {
           // ignore
         }
@@ -730,7 +767,8 @@ export function useInferenceSession({
     backendWarmupState,
     latestPrediction,
     chartHistory,
-    verificationLogs,
+    logCount,
+    getVerificationLogs,
     serverWarning,
     errorMessage,
     sessionId,

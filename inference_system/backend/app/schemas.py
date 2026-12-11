@@ -67,11 +67,16 @@ class FramePayload(BaseModel):
         return self
 
 
+MAX_FRAMES_PER_BATCH = 1000
+
+
 class FramesMessage(BaseModel):
-    """Micro-batch of frames (typically 5 frames / 0.2s @ 25fps)."""
+    """Micro-batch of frames (typically 5 frames / 0.2s @ 25fps, capped at 1000)."""
 
     type: Literal["frames"]
-    frames: list[FramePayload] = Field(..., min_length=1)
+    frames: list[FramePayload] = Field(
+        ..., min_length=1, max_length=MAX_FRAMES_PER_BATCH
+    )
 
 
 class PauseMessage(BaseModel):

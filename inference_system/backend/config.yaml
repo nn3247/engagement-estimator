@@ -21,6 +21,8 @@ inference:
   pause_check_interval_sec: 5.0
   min_std_guard: 1.0e-6
   max_nan_ratio: 0.1
+  # 並列前処理ワーカー数 (0=スレッド実行, auto=CPUコア数に応じて最大4プロセス)
+  preprocess_workers: auto
 
 auth:
   require_firebase_auth: true

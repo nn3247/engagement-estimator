@@ -14,19 +14,19 @@ import { getBackendHttpUrl } from "./lib/backendUrls";
 
 const mdComponents: Components = {
   h1: ({ children }) => (
-    <h1 className="text-xl font-bold mt-4 mb-2 text-[#f1f5f9]">{children}</h1>
+    <h1 className="text-xl font-semibold mt-4 mb-2 text-[#0F172A]">{children}</h1>
   ),
   h2: ({ children }) => (
-    <h2 className="text-base font-bold mt-3 mb-1.5 text-[#f1f5f9]">{children}</h2>
+    <h2 className="text-base font-semibold mt-3 mb-1.5 text-[#0F172A]">{children}</h2>
   ),
   h3: ({ children }) => (
-    <h3 className="text-sm font-bold mt-2.5 mb-1 text-[#e2e8f0]">{children}</h3>
+    <h3 className="text-sm font-semibold mt-2.5 mb-1 text-[#0F172A]">{children}</h3>
   ),
   p: ({ children }) => (
-    <p className="text-sm leading-relaxed mb-2.5 text-[#cbd5e1]">{children}</p>
+    <p className="text-sm leading-relaxed mb-2.5 text-[#475569]">{children}</p>
   ),
   li: ({ children }) => (
-    <li className="text-sm ml-5 list-disc leading-relaxed mb-1 text-[#cbd5e1]">
+    <li className="text-sm ml-5 list-disc leading-relaxed mb-1 text-[#475569]">
       {children}
     </li>
   ),
@@ -86,59 +86,59 @@ export default function InferenceApp({ experimentPassword }: InferenceAppProps) 
   }
 
   return (
-    <div className="h-dvh max-h-dvh overflow-hidden flex flex-col items-center bg-[#0f172a] text-[#f1f5f9] p-4">
+    <div className="h-dvh max-h-dvh overflow-hidden flex flex-col items-center bg-[#F8FAFC] text-[#0F172A] p-4">
       <div className="w-full max-w-3xl flex-1 min-h-0 flex flex-col gap-3">
-        <div className="shrink-0 text-center">
-          <h1 className="text-lg sm:text-xl font-bold text-[#f1f5f9] tracking-tight">
+        <div className="shrink-0 text-left">
+          <h1 className="text-lg sm:text-xl font-bold text-[#0F172A] tracking-tight">
             利用規約・プライバシーポリシーの確認
           </h1>
-          <p className="text-xs text-[#94a3b8] mt-0.5">
+          <p className="text-xs text-[#64748B] mt-0.5">
             内容をご確認のうえ、両方へ同意してモニタリング画面へ進んでください。
           </p>
         </div>
 
         <div className="flex-1 min-h-0 flex flex-col gap-3">
           {/* 1. 利用規約 */}
-          <div className="flex-1 min-h-0 bg-[#1e293b] border border-[#334155] rounded-[12px] p-3.5 flex flex-col gap-2">
-            <h2 className="shrink-0 text-sm sm:text-base font-bold text-[#f1f5f9]">
+          <div className="flex-1 min-h-0 bg-[#FFFFFF] border border-[#E2E8F0] rounded-[8px] p-3.5 flex flex-col gap-2">
+            <h2 className="shrink-0 text-sm sm:text-base font-semibold text-[#0F172A]">
               利用規約
             </h2>
-            <div className="flex-1 min-h-0 overflow-y-auto bg-[#0f172a] border border-[#334155] rounded-[8px] px-4 py-3">
+            <div className="flex-1 min-h-0 overflow-y-auto bg-[#F8FAFC] border border-[#E2E8F0] rounded-[6px] px-4 py-3">
               <ReactMarkdown components={mdComponents}>
                 {termsContent || "読み込み中..."}
               </ReactMarkdown>
             </div>
-            <label className="shrink-0 flex items-center gap-2.5 cursor-pointer select-none">
+            <label className="shrink-0 flex items-center gap-2.5 cursor-pointer select-none min-h-[32px]">
               <input
                 type="checkbox"
                 checked={termsChecked}
                 onChange={(e) => setTermsChecked(e.target.checked)}
-                className="w-4 h-4 accent-[#22d3ee] rounded"
+                className="w-4 h-4 accent-[#2563EB] rounded-[4px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2563EB]"
               />
-              <span className="text-xs sm:text-sm font-medium text-[#f1f5f9]">
+              <span className="text-xs sm:text-sm font-medium text-[#0F172A]">
                 利用規約に同意する
               </span>
             </label>
           </div>
 
           {/* 2. プライバシーポリシー */}
-          <div className="flex-1 min-h-0 bg-[#1e293b] border border-[#334155] rounded-[12px] p-3.5 flex flex-col gap-2">
-            <h2 className="shrink-0 text-sm sm:text-base font-bold text-[#f1f5f9]">
+          <div className="flex-1 min-h-0 bg-[#FFFFFF] border border-[#E2E8F0] rounded-[8px] p-3.5 flex flex-col gap-2">
+            <h2 className="shrink-0 text-sm sm:text-base font-semibold text-[#0F172A]">
               プライバシーポリシー
             </h2>
-            <div className="flex-1 min-h-0 overflow-y-auto bg-[#0f172a] border border-[#334155] rounded-[8px] px-4 py-3">
+            <div className="flex-1 min-h-0 overflow-y-auto bg-[#F8FAFC] border border-[#E2E8F0] rounded-[6px] px-4 py-3">
               <ReactMarkdown components={mdComponents}>
                 {privacyContent || "読み込み中..."}
               </ReactMarkdown>
             </div>
-            <label className="shrink-0 flex items-center gap-2.5 cursor-pointer select-none">
+            <label className="shrink-0 flex items-center gap-2.5 cursor-pointer select-none min-h-[32px]">
               <input
                 type="checkbox"
                 checked={privacyChecked}
                 onChange={(e) => setPrivacyChecked(e.target.checked)}
-                className="w-4 h-4 accent-[#22d3ee] rounded"
+                className="w-4 h-4 accent-[#2563EB] rounded-[4px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2563EB]"
               />
-              <span className="text-xs sm:text-sm font-medium text-[#f1f5f9]">
+              <span className="text-xs sm:text-sm font-medium text-[#0F172A]">
                 プライバシーポリシーに同意する
               </span>
             </label>
@@ -149,7 +149,7 @@ export default function InferenceApp({ experimentPassword }: InferenceAppProps) 
           type="button"
           onClick={() => setAgreed(true)}
           disabled={!termsChecked || !privacyChecked}
-          className="shrink-0 w-full py-2.5 sm:py-3 rounded-[10px] font-bold text-sm sm:text-base bg-[#0284c7] hover:bg-[#0369a1] text-white disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer shadow-lg"
+          className="shrink-0 w-full min-h-[44px] py-2.5 sm:py-3 rounded-[8px] font-medium text-sm sm:text-base bg-[#2563EB] hover:bg-[#1D4ED8] text-white disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2563EB]"
         >
           同意して開始する
         </button>

@@ -2,44 +2,53 @@ import numpy as np
 import pandas as pd
 
 def pos_algorithm_paper(
-    r: np.ndarray, 
-    g: np.ndarray, 
-    b: np.ndarray, 
-    fs: float = 50.0, 
-    window_sec: float = 1.6
+    r: np.ndarray,
+    g: np.ndarray,
+    b: np.ndarray,
+    fs: float = 50.0,
+    window_sec: float = 1.6,
 ) -> np.ndarray:
     """
     原著論文 (Wang et al., 2016 Algorithm 1) に完全準拠した POS アルゴリズム。
     RGB 3チャンネルの時系列輝度データから 1次元の脈波 (bvp_raw) を抽出します。
+    sliding_window_view を用いて原著ループと数値的に同一の結果を高速に算出します。
     """
-    N = len(r)
-    H = np.zeros(N)
+    r_arr = np.asarray(r, dtype=np.float64)
+    g_arr = np.asarray(g, dtype=np.float64)
+    b_arr = np.asarray(b, dtype=np.float64)
+    N = len(r_arr)
+    H = np.zeros(N, dtype=np.float64)
     l = int(window_sec * fs)
 
-    for n in range(N):
-        m = n - l + 1
-        if m >= 0:
-            r_win = r[m : n + 1]
-            g_win = g[m : n + 1]
-            b_win = b[m : n + 1]
+    if l <= 0 or N < l:
+        return H
 
-            # 時間軸方向の平均正規化 (Temporal normalization)
-            r_n = r_win / (np.mean(r_win) + 1e-8)
-            g_n = g_win / (np.mean(g_win) + 1e-8)
-            b_n = b_win / (np.mean(b_win) + 1e-8)
+    from numpy.lib.stride_tricks import sliding_window_view
 
-            # 色空間への投影 (Projection)
-            s1 = g_n - b_n
-            s2 = -2 * r_n + g_n + b_n
+    r_w = sliding_window_view(r_arr, l)  # shape: (M, l), M = N - l + 1
+    g_w = sliding_window_view(g_arr, l)
+    b_w = sliding_window_view(b_arr, l)
 
-            # チューニング (Tuning)
-            std_s1 = np.std(s1)
-            std_s2 = np.std(s2)
-            alpha = std_s1 / (std_s2 + 1e-8)
-            h = s1 + alpha * s2
+    # 時間軸方向の平均正規化 (Temporal normalization)
+    r_n = r_w / (np.mean(r_w, axis=1, keepdims=True) + 1e-8)
+    g_n = g_w / (np.mean(g_w, axis=1, keepdims=True) + 1e-8)
+    b_n = b_w / (np.mean(b_w, axis=1, keepdims=True) + 1e-8)
 
-            # 重複加算 (Overlap-adding)
-            H[m : n + 1] = H[m : n + 1] + (h - np.mean(h))
+    # 色空間への投影 (Projection)
+    s1 = g_n - b_n
+    s2 = -2.0 * r_n + g_n + b_n
+
+    # チューニング (Tuning)
+    std_s1 = np.std(s1, axis=1, keepdims=True)
+    std_s2 = np.std(s2, axis=1, keepdims=True)
+    alpha = std_s1 / (std_s2 + 1e-8)
+    h = s1 + alpha * s2
+    h = h - np.mean(h, axis=1, keepdims=True)
+
+    # 重複加算 (Overlap-adding)
+    M = h.shape[0]
+    for k in range(l):
+        H[k : k + M] += h[:, k]
 
     return H
 
