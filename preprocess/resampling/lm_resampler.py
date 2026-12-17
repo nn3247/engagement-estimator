@@ -20,6 +20,9 @@ def resample_lm_dataframe(
     df_sorted = df.drop_duplicates(subset=[time_col]).sort_values(by=time_col).reset_index(drop=True)
     t_orig = df_sorted[time_col].values
 
+    if len(t_orig) < 2 or not np.isfinite(t_orig[0]) or not np.isfinite(t_orig[-1]) or t_orig[-1] <= t_orig[0]:
+        return pd.DataFrame(columns=df_sorted.columns)
+
     # 1. 50Hz グリッド生成 (dt = 0.02s)
     dt = 1.0 / target_fps
     t_new = np.arange(t_orig[0], t_orig[-1], dt)
