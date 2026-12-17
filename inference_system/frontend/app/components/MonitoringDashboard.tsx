@@ -2,7 +2,7 @@
 // components/MonitoringDashboard.tsx
 // PC向け1画面収容（スクロール不要）2カラム固定ダッシュボード
 // 左カラム: カメラ映像（下部操作バー）+ 集中度スコア（閾値上集中ゾーン着色）+ 注意事項
-// 右カラム: 縦3段均等 (EAR / 眼球回転角・頭部回転角 / 心拍数 BPM)
+// 右カラム: 縦4段均等 (EAR / 眼球回転角 / 頭部回転角 / 心拍数 BPM)
 // ============================================================
 
 "use client";
@@ -17,7 +17,8 @@ import CameraPreview from "./CameraPreview";
 import HeaderBar from "./HeaderBar";
 import ConcentrationChart from "./charts/ConcentrationChart";
 import EarChart from "./charts/EarChart";
-import HeadGazeChart from "./charts/HeadGazeChart";
+import GazeChart from "./charts/GazeChart";
+import HeadPoseChart from "./charts/HeadPoseChart";
 import HeartRateChart from "./charts/HeartRateChart";
 
 export default function MonitoringDashboard() {
@@ -134,10 +135,11 @@ export default function MonitoringDashboard() {
           </div>
         </section>
 
-        {/* 右カラム (lg:col-span-6): 縦3段均等 (EAR / 眼球回転角・頭部回転角 / 心拍数 BPM) */}
-        <section className="lg:col-span-6 lg:h-full lg:min-h-0 grid grid-cols-1 lg:grid-rows-3 gap-2.5 lg:overflow-hidden">
+        {/* 右カラム (lg:col-span-6): 縦4段均等 (EAR / 眼球回転角 / 頭部回転角 / 心拍数 BPM) */}
+        <section className="lg:col-span-6 lg:h-full lg:min-h-0 grid grid-cols-1 lg:grid-rows-4 gap-2 lg:overflow-hidden">
           <EarChart data={chartHistory} />
-          <HeadGazeChart data={chartHistory} />
+          <GazeChart data={chartHistory} />
+          <HeadPoseChart data={chartHistory} />
           <HeartRateChart
             data={chartHistory}
             latestBpm={latestPrediction?.bpm ?? null}

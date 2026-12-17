@@ -1,6 +1,7 @@
 // ============================================================
 // hooks/useWebcam.ts
-// Webカメラの起動・停止・再起動を安全に管理する Hook (AbortError 対策済み)
+// Webカメラの起動・停止・再起動を安全に管理する Hook
+// （play() Promise 直列化・srcObject 競合防止・AbortError 対策済み）
 // ============================================================
 
 "use client";
@@ -26,6 +27,16 @@ function stopMediaStream(stream: MediaStream | null): void {
   });
 }
 
+function isAbortError(err: unknown): boolean {
+  if (err instanceof DOMException && err.name === "AbortError") {
+    return true;
+  }
+  if (err instanceof Error && err.name === "AbortError") {
+    return true;
+  }
+  return false;
+}
+
 export function useWebcam(): UseWebcamResult {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -38,12 +49,18 @@ export function useWebcam(): UseWebcamResult {
   const stopCamera = useCallback(() => {
     requestEpochRef.current += 1;
     const video = videoRef.current;
+
+    // 先に MediaStreamTrack を停止してカメラ LED・ハードウェアを即時解放する
+    stopMediaStream(streamRef.current);
+    streamRef.current = null;
+
     if (video) {
       video.onloadedmetadata = null;
       const pendingPlay = playPromiseRef.current;
       playPromiseRef.current = null;
       if (pendingPlay) {
-        // play() が完了する前に同期 pause() を呼ぶと AbortError になるため、完了後に安全に停止する
+        // play() が完了する前に同期 pause() や srcObject=null（new load request）を呼ぶと
+        // AbortError が発生するため、pendingPlay の解決・拒否を待ってから安全に後始末する
         void pendingPlay
           .catch(() => {
             // ignore AbortError during teardown
@@ -59,11 +76,15 @@ export function useWebcam(): UseWebcamResult {
             }
           });
       } else {
+        try {
+          video.pause();
+        } catch {
+          // ignore pause error
+        }
         video.srcObject = null;
       }
     }
-    stopMediaStream(streamRef.current);
-    streamRef.current = null;
+
     if (isMountedRef.current) {
       setIsRunning(false);
     }
@@ -71,9 +92,13 @@ export function useWebcam(): UseWebcamResult {
 
   useEffect(() => {
     isMountedRef.current = true;
+    const video = videoRef.current;
     return () => {
       isMountedRef.current = false;
       requestEpochRef.current += 1;
+      if (video) {
+        video.onloadedmetadata = null;
+      }
       stopMediaStream(streamRef.current);
       streamRef.current = null;
     };
@@ -85,6 +110,20 @@ export function useWebcam(): UseWebcamResult {
       if (!video) return false;
 
       const myEpoch = ++requestEpochRef.current;
+
+      // 直前の play() が進行中のまま srcObject を書き換えると
+      // "AbortError: The play() request was interrupted by a new load request" が発生するため待機する
+      if (playPromiseRef.current) {
+        try {
+          await playPromiseRef.current;
+        } catch {
+          // ignore previous AbortError
+        }
+      }
+
+      if (!isMountedRef.current || myEpoch !== requestEpochRef.current) {
+        return false;
+      }
 
       try {
         let stream: MediaStream;
@@ -122,10 +161,16 @@ export function useWebcam(): UseWebcamResult {
           const finish = (ok: boolean) => {
             if (settled) return;
             settled = true;
+            if (targetVideo.onloadedmetadata === handleLoadedMetadata) {
+              targetVideo.onloadedmetadata = null;
+            }
             resolve(ok);
           };
 
-          targetVideo.onloadedmetadata = async () => {
+          const handleLoadedMetadata = async () => {
+            // 二重発火を防ぐため発火直後に解除する
+            targetVideo.onloadedmetadata = null;
+
             if (
               !isMountedRef.current ||
               !videoRef.current ||
@@ -134,15 +179,24 @@ export function useWebcam(): UseWebcamResult {
               finish(false);
               return;
             }
+
             try {
               if (videoRef.current.paused) {
-                const p = videoRef.current.play();
-                playPromiseRef.current = p;
-                await p;
-                if (playPromiseRef.current === p) {
+                const rawPlay = videoRef.current.play();
+                // 戻り値 Promise には即座に catch ハンドラを繋ぎ unhandledRejection を防ぐ
+                const guardedPlay = rawPlay.catch((playErr: unknown) => {
+                  if (isAbortError(playErr)) {
+                    return;
+                  }
+                  throw playErr;
+                });
+                playPromiseRef.current = guardedPlay;
+                await guardedPlay;
+                if (playPromiseRef.current === guardedPlay) {
                   playPromiseRef.current = null;
                 }
               }
+
               if (!isMountedRef.current || myEpoch !== requestEpochRef.current) {
                 finish(false);
                 return;
@@ -153,10 +207,7 @@ export function useWebcam(): UseWebcamResult {
               finish(true);
             } catch (playErr: unknown) {
               playPromiseRef.current = null;
-              if (
-                playErr instanceof DOMException &&
-                playErr.name === "AbortError"
-              ) {
+              if (isAbortError(playErr)) {
                 finish(false);
                 return;
               }
@@ -168,10 +219,13 @@ export function useWebcam(): UseWebcamResult {
             }
           };
 
+          targetVideo.onloadedmetadata = () => {
+            void handleLoadedMetadata();
+          };
           targetVideo.srcObject = stream;
           // すでにメタデータが読み込まれている環境向けのフォールバック
           if (targetVideo.readyState >= 1) {
-            void targetVideo.onloadedmetadata(new Event("loadedmetadata"));
+            void handleLoadedMetadata();
           }
         });
       } catch (err) {

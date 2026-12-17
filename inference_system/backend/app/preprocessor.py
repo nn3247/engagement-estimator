@@ -596,6 +596,7 @@ class RealtimePreprocessor:
         if (
             len(df_active) < 4
             or int(valid_face_mask.sum()) < 4
+            or int(df_active["time"].nunique()) < 2
             or active_duration < self.config.visual_window_sec
         ):
             warning = (
@@ -638,12 +639,35 @@ class RealtimePreprocessor:
         else:
             df_lm_tail_src = df_lm_clean
 
+        # 長時間のフレーム空白（22秒超のギャップ）直後などで末尾区間に2点未満しか残らない場合は
+        # PCHIP 補間不能なため、エラーにせず安全に推論スキップする
+        if int(df_lm_tail_src["time"].nunique()) < 2:
+            return PreprocessResult(
+                ready_visual=False,
+                ready_vital_hrv=False,
+                active_duration_sec=active_duration,
+                valid_frame_ratio=valid_frame_ratio,
+                nan_ratio_visual_window=1.0,
+                warning_code="LOW_FACE_DETECTION_RATE",
+                active_end_time_sec=active_end_time,
+            )
+
         df_lm_resamp = resample_lm_dataframe(
             df_lm_tail_src,
             target_fps=self.config.target_fs,
             time_col="time",
             method="pchip",
         )
+        if len(df_lm_resamp) < 2:
+            return PreprocessResult(
+                ready_visual=False,
+                ready_vital_hrv=False,
+                active_duration_sec=active_duration,
+                valid_frame_ratio=valid_frame_ratio,
+                nan_ratio_visual_window=1.0,
+                warning_code="LOW_FACE_DETECTION_RATE",
+                active_end_time_sec=active_end_time,
+            )
         df_lm_filt = apply_lowpass_to_dataframe(
             df_lm_resamp,
             fs=self.config.target_fs,
@@ -677,39 +701,40 @@ class RealtimePreprocessor:
                 target_fps=self.config.target_fs,
                 time_col="time",
             )
-            df_pos = extract_pos_bvp_dataframe(
-                df_rgb_resamp,
-                region_prefix=DEFAULT_ROI_REGIONS,
-                fs=self.config.target_fs,
-                window_sec=self.config.pos_window_sec,
-            )
-            df_bvp_filt = process_filtering_dataframe(
-                df_pos,
-                target_col="bvp_raw",
-                fs=self.config.target_fs,
-                lowcut=self.config.bvp_lowcut_hz,
-                highcut=self.config.bvp_highcut_hz,
-                order=self.config.bvp_filter_order,
-            )
-            df_hr, selected_roi, snr_val = process_hr_extraction(
-                df_bvp_filt,
-                roi_cols=DEFAULT_ROI_BVP_COLS,
-                fs=self.config.target_fs,
-                ma_window_sec=self.config.bpm_ma_window_sec,
-                ma_enabled=self.config.bpm_ma_enabled,
-                ma_center=self.config.bpm_ma_center,
-                compute_hrv=False,
-            )
-            snr_db = float(snr_val) if np.isfinite(snr_val) else float("nan")
-            if self.config.rppg_calib_enabled:
-                df_hr = calibrate_rppg_dataframe(
-                    df=df_hr,
-                    target_cols=self.config.rppg_calib_target_cols,
-                    window_sec=self.config.rppg_calib_window_sec,
+            if len(df_rgb_resamp) >= 2:
+                df_pos = extract_pos_bvp_dataframe(
+                    df_rgb_resamp,
+                    region_prefix=DEFAULT_ROI_REGIONS,
                     fs=self.config.target_fs,
-                    method=self.config.rppg_calib_method,
-                    center=self.config.rppg_calib_center,
+                    window_sec=self.config.pos_window_sec,
                 )
+                df_bvp_filt = process_filtering_dataframe(
+                    df_pos,
+                    target_col="bvp_raw",
+                    fs=self.config.target_fs,
+                    lowcut=self.config.bvp_lowcut_hz,
+                    highcut=self.config.bvp_highcut_hz,
+                    order=self.config.bvp_filter_order,
+                )
+                df_hr, selected_roi, snr_val = process_hr_extraction(
+                    df_bvp_filt,
+                    roi_cols=DEFAULT_ROI_BVP_COLS,
+                    fs=self.config.target_fs,
+                    ma_window_sec=self.config.bpm_ma_window_sec,
+                    ma_enabled=self.config.bpm_ma_enabled,
+                    ma_center=self.config.bpm_ma_center,
+                    compute_hrv=False,
+                )
+                snr_db = float(snr_val) if np.isfinite(snr_val) else float("nan")
+                if self.config.rppg_calib_enabled:
+                    df_hr = calibrate_rppg_dataframe(
+                        df=df_hr,
+                        target_cols=self.config.rppg_calib_target_cols,
+                        window_sec=self.config.rppg_calib_window_sec,
+                        fs=self.config.target_fs,
+                        method=self.config.rppg_calib_method,
+                        center=self.config.rppg_calib_center,
+                    )
 
         # ── 3. Merge LM & RGB 50Hz DataFrames ────────────────────────────────
         df_merged = (

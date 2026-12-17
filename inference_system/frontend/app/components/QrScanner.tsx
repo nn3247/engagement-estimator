@@ -18,6 +18,17 @@ interface QrScannerProps {
 let pendingReleaseChain: Promise<void> = Promise.resolve();
 const activeQrStreams = new Set<MediaStream>();
 
+function isVideoPlayAbortError(reason: unknown): boolean {
+  if (!reason || typeof reason !== "object") return false;
+  const err = reason as { name?: unknown; message?: unknown };
+  const name = typeof err.name === "string" ? err.name : "";
+  const message = typeof err.message === "string" ? err.message : "";
+  return (
+    name === "AbortError" &&
+    message.toLowerCase().includes("play() request was interrupted")
+  );
+}
+
 function stopVideoElementTracks(container: HTMLElement | null): void {
   if (!container) return;
   const videos = container.querySelectorAll("video");
@@ -33,7 +44,6 @@ function stopVideoElementTracks(container: HTMLElement | null): void {
           // ignore
         }
       });
-      v.srcObject = null;
     }
   });
 }
@@ -83,6 +93,15 @@ export default function QrScanner({ onScanSuccess, onError }: QrScannerProps) {
     let localScanner: Html5Qrcode | null = null;
     let startPromise: Promise<null> | null = null;
     const containerEl = containerRef.current;
+
+    // html5-qrcode 内部 (RenderedCameraImpl.setupSurface) が this.surface.play() の
+    // Promise を catch せずに呼び出すため、アンマウント／切替時に発生する AbortError のみを安全に抑制する
+    const handleUnhandledRejection = (event: PromiseRejectionEvent) => {
+      if (isVideoPlayAbortError(event.reason)) {
+        event.preventDefault();
+      }
+    };
+    window.addEventListener("unhandledrejection", handleUnhandledRejection);
 
     const stopAndReleaseCamera = (scanner: Html5Qrcode | null): Promise<void> => {
       if (releasePromise) return releasePromise;
@@ -230,7 +249,15 @@ export default function QrScanner({ onScanSuccess, onError }: QrScannerProps) {
 
     return () => {
       isCancelled = true;
-      void stopAndReleaseCamera(localScanner);
+      void stopAndReleaseCamera(localScanner).finally(() => {
+        // 停止直後に非同期で届く html5-qrcode 内部の play() AbortError も吸収してから解除する
+        setTimeout(() => {
+          window.removeEventListener(
+            "unhandledrejection",
+            handleUnhandledRejection
+          );
+        }, 300);
+      });
     };
   }, []);
 

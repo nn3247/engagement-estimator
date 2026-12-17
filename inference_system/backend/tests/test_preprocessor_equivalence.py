@@ -444,3 +444,38 @@ def test_snake_case_websocket_schema_compatibility() -> None:
     np.testing.assert_allclose(res_snake.visual_window, res_camel.visual_window, rtol=1e-6, atol=1e-6)
     np.testing.assert_allclose(res_snake.visual_stats_16d, res_camel.visual_stats_16d, rtol=1e-6, atol=1e-6)
     assert res_snake.bpm_base_mean == pytest.approx(res_camel.bpm_base_mean, rel=1e-6, abs=1e-6)
+
+
+def test_large_time_gap_in_tail_slice_does_not_crash_pchip() -> None:
+    """Verify >22s gap leaving only 1 frame in the tail slice skips safely without Pchip ValueError."""
+    frames, mean_lm = _generate_synthetic_frames(duration_sec=10.0, fps=25.0, drop_indices=())
+    # Append a single isolated frame 30s later so active_duration (~40s) > 22s,
+    # while the tail 22s slice contains only 1 timestamp.
+    last = _clone_dict(frames[-1])
+    last["time"] = float(last["time"] + 30.0)
+    last["clientEpochMs"] = float(last["clientEpochMs"] + 30_000.0)
+    last["clientPerfMs"] = float(last["clientPerfMs"] + 30_000.0)
+    frames.append(last)
+
+    preprocessor = RealtimePreprocessor(PreprocessConfig())
+    res = preprocessor.process_frames(frames, mean_landmarks=mean_lm)
+    assert res.ready_visual is False
+    assert res.warning_code == "LOW_FACE_DETECTION_RATE"
+
+
+def test_resamplers_handle_single_element_safely() -> None:
+    """Verify lm/rgb resamplers return empty DataFrame instead of raising ValueError on <2 timestamps."""
+    from resampling.rgb_resampler import resample_rgb_dataframe
+
+    df_one = pd.DataFrame([{"time": 10.0, "lm_4_x": 0.5, "rppg_bothCheeks_g": 120.0}])
+    assert resample_lm_dataframe(df_one, target_fps=50.0).empty
+    assert resample_rgb_dataframe(df_one, target_fps=50.0).empty
+
+    df_dup = pd.DataFrame(
+        [
+            {"time": 10.0, "lm_4_x": 0.5, "rppg_bothCheeks_g": 120.0},
+            {"time": 10.0, "lm_4_x": 0.6, "rppg_bothCheeks_g": 121.0},
+        ]
+    )
+    assert resample_lm_dataframe(df_dup, target_fps=50.0).empty
+    assert resample_rgb_dataframe(df_dup, target_fps=50.0).empty

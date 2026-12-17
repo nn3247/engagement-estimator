@@ -1,6 +1,6 @@
 // ============================================================
-// components/charts/HeadGazeChart.tsx
-// 右カラム2段目: 眼球回転角(破線)・頭部回転角(実線)の時系列グラフ（deg単一Y軸・0°基準線・直近120秒）
+// components/charts/GazeChart.tsx
+// 右カラム2段目: 眼球回転角の時系列グラフ（Gaze V / Gaze H・deg単一Y軸・0°基準線・直近120秒）
 // ============================================================
 
 "use client";
@@ -14,41 +14,30 @@ import {
   useContainerSize,
 } from "./chartUtils";
 
-interface HeadGazeChartProps {
+interface GazeChartProps {
   data: ChartPoint[];
 }
 
-interface AngleSeriesConfig {
-  key: keyof Pick<
-    ChartPoint,
-    | "head_pitch_diff"
-    | "head_yaw_diff"
-    | "head_roll_diff"
-    | "gaze_v_deg_diff"
-    | "gaze_h_deg_diff"
-  >;
+interface GazeSeriesConfig {
+  key: keyof Pick<ChartPoint, "gaze_v_deg_diff" | "gaze_h_deg_diff">;
   label: string;
   color: string;
-  isDashed: boolean;
 }
 
-const ANGLE_SERIES: AngleSeriesConfig[] = [
-  { key: "head_pitch_diff", label: "Head Pitch", color: "#2563EB", isDashed: false },
-  { key: "head_yaw_diff", label: "Head Yaw", color: "#D97706", isDashed: false },
-  { key: "head_roll_diff", label: "Head Roll", color: "#059669", isDashed: false },
-  { key: "gaze_v_deg_diff", label: "Gaze V", color: "#E11D48", isDashed: true },
-  { key: "gaze_h_deg_diff", label: "Gaze H", color: "#7C3AED", isDashed: true },
+const GAZE_SERIES: GazeSeriesConfig[] = [
+  { key: "gaze_v_deg_diff", label: "Gaze V", color: "#E11D48" },
+  { key: "gaze_h_deg_diff", label: "Gaze H", color: "#7C3AED" },
 ];
 
 const PAD = { top: 10, right: 14, bottom: 18, left: 34 };
 
-export default function HeadGazeChart({ data }: HeadGazeChartProps) {
+export default function GazeChart({ data }: GazeChartProps) {
   const [hiddenKeys, setHiddenKeys] = useState<Record<string, boolean>>({});
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const { width, height } = useContainerSize(containerRef, {
     width: 540,
-    height: 120,
+    height: 96,
   });
 
   const innerW = Math.max(10, width - PAD.left - PAD.right);
@@ -61,7 +50,7 @@ export default function HeadGazeChart({ data }: HeadGazeChartProps) {
   const { yMin, yMax, xMin, xMax } = useMemo(() => {
     const vals: number[] = [];
     for (const pt of data) {
-      for (const s of ANGLE_SERIES) {
+      for (const s of GAZE_SERIES) {
         if (hiddenKeys[s.key]) continue;
         const v = pt[s.key];
         if (typeof v === "number" && Number.isFinite(v)) {
@@ -107,20 +96,18 @@ export default function HeadGazeChart({ data }: HeadGazeChartProps) {
   const baselineY = PAD.top + innerH;
 
   return (
-    <div className="h-full min-h-0 bg-[#FFFFFF] border border-[#E2E8F0] rounded-[8px] px-3.5 py-2.5 flex flex-col gap-1 overflow-hidden text-[#0F172A]">
+    <div className="h-full min-h-0 bg-[#FFFFFF] border border-[#E2E8F0] rounded-[8px] px-3.5 py-2 flex flex-col gap-1 overflow-hidden text-[#0F172A]">
       <div className="shrink-0 flex flex-wrap items-center justify-between gap-1.5">
         <div className="flex items-baseline gap-2">
           <h3 className="text-[13px] font-semibold text-[#0F172A]">
-            眼球回転角・頭部回転角
+            眼球回転角
           </h3>
-          <span className="text-[10px] text-[#64748B]">
-            deg（頭部:実線 / 眼球:破線）
-          </span>
+          <span className="text-[10px] text-[#64748B]">deg / 直近120秒</span>
         </div>
 
-        {/* Flat legend: small colored dot + text only (no borders or pill backgrounds) */}
+        {/* Flat legend: small colored dot + text only */}
         <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 justify-end">
-          {ANGLE_SERIES.map((s) => {
+          {GAZE_SERIES.map((s) => {
             const hidden = Boolean(hiddenKeys[s.key]);
             return (
               <button
@@ -145,7 +132,7 @@ export default function HeadGazeChart({ data }: HeadGazeChartProps) {
         </div>
       </div>
 
-      <div ref={containerRef} className="relative flex-1 min-h-[82px] w-full">
+      <div ref={containerRef} className="relative flex-1 min-h-[60px] w-full">
         <svg
           width="100%"
           height="100%"
@@ -221,7 +208,7 @@ export default function HeadGazeChart({ data }: HeadGazeChartProps) {
             />
           )}
 
-          {ANGLE_SERIES.map((s) => {
+          {GAZE_SERIES.map((s) => {
             if (hiddenKeys[s.key] || data.length === 0) return null;
             const pts = data
               .map((pt) => {
@@ -238,7 +225,6 @@ export default function HeadGazeChart({ data }: HeadGazeChartProps) {
                 fill="none"
                 stroke={s.color}
                 strokeWidth={1.75}
-                strokeDasharray={s.isDashed ? "5 3" : undefined}
                 strokeLinejoin="round"
                 points={pts.join(" ")}
               />
@@ -268,8 +254,8 @@ export default function HeadGazeChart({ data }: HeadGazeChartProps) {
             <div className="text-[#64748B] font-semibold mb-0.5">
               {formatElapsedMmSs(hoveredPoint.time)}
             </div>
-            <div className="grid grid-cols-2 gap-x-2.5 gap-y-0.5 text-[#0F172A]">
-              {ANGLE_SERIES.filter((s) => !hiddenKeys[s.key]).map((s) => {
+            <div className="flex items-center gap-2.5 text-[#0F172A]">
+              {GAZE_SERIES.filter((s) => !hiddenKeys[s.key]).map((s) => {
                 const v = hoveredPoint[s.key];
                 return (
                   <span key={s.key} className="inline-flex items-center gap-1">

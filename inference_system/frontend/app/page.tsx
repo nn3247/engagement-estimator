@@ -156,7 +156,7 @@ export default function Page() {
         ) : (
           <div>
             <p className="text-[#64748B] text-xs sm:text-sm mb-5 leading-relaxed">
-              許可された参加者用の合言葉を入力してください。
+              許可された参加者用のパスワードを入力してください。
             </p>
 
             <form
@@ -173,7 +173,7 @@ export default function Page() {
                 <input
                   id="experiment-password"
                   type="password"
-                  placeholder="合言葉を入力"
+                  placeholder="パスワードを入力"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   disabled={isVerifying}

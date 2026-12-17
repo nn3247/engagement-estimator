@@ -94,16 +94,18 @@ export default function CameraPreview({
       <div className="shrink-0 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <h2 className="text-[13px] font-semibold text-[#0F172A]">
-            カメラ映像（リアルタイム計測）
+            カメラ映像
           </h2>
           {phase === "calibrating" && (
-            <span className="px-2 py-0.5 rounded-[6px] bg-[#ECFDF5] text-[#047857] text-[10px] font-medium inline-flex items-center gap-1.5">
-              <span className="w-[6px] h-[6px] rounded-full bg-[#059669] animate-pulse" />
-              キャリブレーション中（残り{" "}
-              <span className="font-mono tabular-nums">
-                {Math.ceil(calibrationRemainingSec)}
-              </span>{" "}
-              秒）
+            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 whitespace-nowrap">
+              <span
+                className="w-[6px] h-[6px] rounded-full bg-emerald-500 animate-pulse"
+                aria-hidden="true"
+              />
+              <span>キャリブレーション中</span>
+              <span className="text-[11px] font-mono tabular-nums text-slate-500">
+                残り {Math.ceil(calibrationRemainingSec)}s
+              </span>
             </span>
           )}
         </div>
@@ -162,7 +164,6 @@ export default function CameraPreview({
         >
           <video
             ref={videoRef}
-            autoPlay
             playsInline
             muted
             className="absolute inset-0 w-full h-full object-cover -scale-x-100"
@@ -218,11 +219,12 @@ export default function CameraPreview({
           {/* Paused placeholder */}
           {isPaused && (
             <div className="absolute inset-2 flex flex-col items-center justify-center rounded-[6px] bg-[#F1F5F9] border border-dashed border-[#CBD5E1] text-center p-4 z-20">
-              <span className="px-2 py-0.5 rounded-[6px] bg-[#FFFBEB] text-[#B45309] text-[11px] font-medium mb-1.5">
-                STOPPED / 状態保持中
+              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 mb-1.5">
+                <span className="w-[6px] h-[6px] rounded-full bg-slate-400" aria-hidden="true" />
+                状態保持中
               </span>
               <p className="text-base font-semibold text-[#0F172A]">
-                停止中（カメラOFF）
+                一時停止中
               </p>
               <p className="text-[11px] text-[#475569] mt-1.5 max-w-md leading-relaxed">
                 リングバッファ・Welford標準化・EMA履歴は最大5分間保持されます（残り{" "}
@@ -237,7 +239,8 @@ export default function CameraPreview({
           {/* Calibrating overlay */}
           {phase === "calibrating" && (
             <div className="absolute inset-0 z-30 pointer-events-none flex flex-col items-center justify-center gap-3 bg-[#0F172A]/65 p-4 text-center">
-              <span className="px-2.5 py-0.5 rounded-[6px] bg-[#ECFDF5] text-[#047857] text-xs font-semibold">
+              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-200">
+                <span className="w-[6px] h-[6px] rounded-full bg-emerald-400 animate-pulse" aria-hidden="true" />
                 キャリブレーション中
               </span>
               <p className="text-xl sm:text-2xl font-bold text-white">
@@ -345,11 +348,11 @@ export default function CameraPreview({
             )}
           </div>
 
-          <span className="text-[10px] font-mono tabular-nums text-[#64748B]">
+          <span className="text-[11px] font-mono tabular-nums text-slate-500">
             {isPaused
               ? `保持残り ${formatElapsedMmSs(pauseRemainingSec)}`
               : phase === "calibrating"
-                ? `キャリブレーション中 (${Math.ceil(calibrationRemainingSec)}s)`
+                ? `キャリブレーション中 ${Math.ceil(calibrationRemainingSec)}s`
                 : isRunning
                   ? "WS 接続維持中"
                   : "待機中"}

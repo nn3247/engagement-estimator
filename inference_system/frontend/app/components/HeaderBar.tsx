@@ -1,6 +1,6 @@
 // ============================================================
 // components/HeaderBar.tsx
-// コンパクトヘッダー（全PC画面サイズでの1画面収容対応・シグナル品質・CSV出力）
+// 計器風ミニマルヘッダー（ヘアライン統合メトリクスバー・開発者/アシストモード対応）
 // ============================================================
 
 "use client";
@@ -9,7 +9,10 @@ import React from "react";
 import type { BackendWarmupState, SessionPhase } from "../types";
 import { formatElapsedMmSs } from "./charts/chartUtils";
 
+export type DashboardDisplayMode = "developer" | "assist";
+
 interface HeaderBarProps {
+  mode?: DashboardDisplayMode;
   phase: SessionPhase;
   isCameraPaused: boolean;
   pauseRemainingSec: number;
@@ -22,65 +25,57 @@ interface HeaderBarProps {
   onExportCsv: () => void;
 }
 
-type BadgeTone = "idle" | "active" | "warn" | "error";
-
-const BADGE_TONE_CLASSES: Record<BadgeTone, string> = {
-  idle: "bg-[#F1F5F9] text-[#475569]",
-  active: "bg-[#ECFDF5] text-[#047857]",
-  warn: "bg-[#FFFBEB] text-[#B45309]",
-  error: "bg-[#FFF1F2] text-[#BE123C]",
-};
-
-const PHASE_LABELS: Record<
+const PHASE_INDICATOR: Record<
   SessionPhase,
-  { text: string; tone: BadgeTone; dotColor: string; pulse?: boolean }
+  { text: string; dotClass: string; textClass: string; pulse?: boolean }
 > = {
   idle: {
-    text: "待機",
-    tone: "idle",
-    dotColor: "bg-[#94A3B8]",
+    text: "待機中",
+    dotClass: "bg-slate-400",
+    textClass: "text-slate-700",
   },
   connecting: {
     text: "接続中",
-    tone: "active",
-    dotColor: "bg-[#059669]",
+    dotClass: "bg-emerald-500",
+    textClass: "text-slate-700",
     pulse: true,
   },
   calibrating: {
     text: "キャリブレーション中",
-    tone: "active",
-    dotColor: "bg-[#059669]",
+    dotClass: "bg-emerald-500",
+    textClass: "text-slate-700",
     pulse: true,
   },
   warmup: {
-    text: "ウォームアップ中",
-    tone: "warn",
-    dotColor: "bg-[#D97706]",
+    text: "準備中",
+    dotClass: "bg-emerald-500",
+    textClass: "text-slate-700",
     pulse: true,
   },
   visual_only: {
-    text: "暫定推論中 (Visual)",
-    tone: "active",
-    dotColor: "bg-[#059669]",
+    text: "計測中",
+    dotClass: "bg-emerald-500",
+    textClass: "text-slate-700",
   },
   full_fusion: {
-    text: "推論中 / 接続済み",
-    tone: "active",
-    dotColor: "bg-[#059669]",
+    text: "計測中",
+    dotClass: "bg-emerald-500",
+    textClass: "text-slate-700",
   },
   paused: {
-    text: "停止中（再開可）",
-    tone: "warn",
-    dotColor: "bg-[#D97706]",
+    text: "一時停止中",
+    dotClass: "bg-slate-400",
+    textClass: "text-slate-700",
   },
   error: {
     text: "エラー",
-    tone: "error",
-    dotColor: "bg-[#E11D48]",
+    dotClass: "bg-rose-500",
+    textClass: "text-rose-600",
   },
 };
 
 export default function HeaderBar({
+  mode = "developer",
   phase,
   isCameraPaused,
   pauseRemainingSec,
@@ -92,7 +87,7 @@ export default function HeaderBar({
   elapsedSec,
   onExportCsv,
 }: HeaderBarProps) {
-  const badge = PHASE_LABELS[phase];
+  const indicator = PHASE_INDICATOR[phase];
   const isStreaming =
     phase === "calibrating" ||
     phase === "warmup" ||
@@ -100,126 +95,145 @@ export default function HeaderBar({
     phase === "full_fusion";
   const isInferring = phase === "visual_only" || phase === "full_fusion";
 
-  const faceStatusLabel = isCameraPaused
-    ? "一時停止"
+  // API ステータス
+  const isApiDisconnected = phase === "error" || backendWarmupState === "error";
+  const apiValue = isApiDisconnected
+    ? "切断"
+    : backendWarmupState === "ready" || isStreaming
+      ? "接続済"
+      : backendWarmupState === "warming"
+        ? "準備中"
+        : "待機";
+  const apiValueClass = isApiDisconnected
+    ? "text-rose-600"
+    : backendWarmupState === "ready" || isStreaming
+      ? "text-slate-700"
+      : "text-slate-500";
+
+  // 顔検出ステータス
+  const isFaceMissing = isStreaming && !isCameraPaused && !isFaceDetected;
+  const faceValue = isCameraPaused
+    ? "停止"
     : !isStreaming
       ? "待機"
       : isFaceDetected
-        ? "安定"
+        ? validFrameRatio !== null
+          ? `${(validFrameRatio * 100).toFixed(0)}%`
+          : "安定"
         : "未検出";
-  const faceTone: BadgeTone = isCameraPaused
-    ? "warn"
-    : !isStreaming
-      ? "idle"
-      : isFaceDetected
-        ? "active"
-        : "error";
+  const faceValueClass = isFaceMissing
+    ? "text-rose-600"
+    : isStreaming && isFaceDetected
+      ? "text-slate-700"
+      : "text-slate-500";
 
+  // rPPG SNR ステータス
   const hasValidSnr =
     latestSnrDb !== null &&
     Number.isFinite(latestSnrDb) &&
     latestSnrDb > -90.0;
+  const isSnrLow = isInferring && hasValidSnr && latestSnrDb < 3.0;
+  const snrValue =
+    isInferring && hasValidSnr ? `${latestSnrDb.toFixed(1)} dB` : "--.- dB";
+  const snrValueClass = isSnrLow
+    ? "text-amber-600"
+    : isInferring && hasValidSnr
+      ? "text-slate-700"
+      : "text-slate-400";
 
-  let rppgStatusLabel = "待機";
-  let rppgTone: BadgeTone = "idle";
-  if (isCameraPaused) {
-    rppgStatusLabel = "一時停止";
-    rppgTone = "warn";
-  } else if (isInferring) {
-    if (!hasValidSnr) {
-      rppgStatusLabel = "算出不可";
-      rppgTone = "idle";
-    } else if (latestSnrDb >= 3.0) {
-      rppgStatusLabel = "良好";
-      rppgTone = "active";
-    } else if (latestSnrDb >= 0.0) {
-      rppgStatusLabel = "注意";
-      rppgTone = "warn";
-    } else {
-      rppgStatusLabel = "不良";
-      rppgTone = "error";
-    }
-  }
-
-  const apiLabel =
-    backendWarmupState === "ready"
-      ? "稼働中"
-      : backendWarmupState === "warming"
-        ? "準備中"
-        : "待機";
-  const apiTone: BadgeTone =
-    backendWarmupState === "ready"
-      ? "active"
-      : backendWarmupState === "warming"
-        ? "warn"
-        : "idle";
+  // 学習アシストモード用の集約ヘルス状態
+  const assistWarning =
+    phase === "error" || backendWarmupState === "error"
+      ? "サーバー接続エラー"
+      : isFaceMissing
+        ? "顔が検出されていません"
+        : null;
 
   return (
-    <header className="shrink-0 w-full bg-[#FFFFFF] border-b border-[#E2E8F0] px-3 sm:px-4 py-2 z-40 text-[#0F172A]">
+    <header className="shrink-0 w-full bg-[#FFFFFF] border-b border-slate-200 px-3 sm:px-4 py-2 z-40 text-slate-900">
       <div className="max-w-[1600px] mx-auto flex flex-wrap items-center justify-between gap-2.5">
-        {/* Left: Brand Title & Session Status Badge */}
-        <div className="flex items-center gap-2.5">
-          <h1 className="text-[14px] sm:text-[15px] font-bold tracking-tight text-[#0F172A] whitespace-nowrap">
+        {/* Left: Brand Title & Minimal Dot Status */}
+        <div className="flex items-center gap-3">
+          <h1 className="text-[14px] sm:text-[15px] font-bold tracking-tight text-slate-900 whitespace-nowrap">
             リアルタイム集中度モニタリング
           </h1>
 
-          <span
-            className={`px-2 py-0.5 rounded-[6px] text-[11px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap ${BADGE_TONE_CLASSES[badge.tone]}`}
+          <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+            <span
+              className={`w-[6px] h-[6px] rounded-full ${indicator.dotClass} ${
+                indicator.pulse ? "animate-pulse" : ""
+              }`}
+              aria-hidden="true"
+            />
+            <span className={`text-xs font-medium ${indicator.textClass}`}>
+              {indicator.text}
+            </span>
+          </span>
+        </div>
+
+        {/* Center: Unified Hairline Metrics Bar (Developer) or Single Health Status (Assist) */}
+        {mode === "assist" ? (
+          <div
+            className="inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap"
+            aria-label="システム状態"
           >
             <span
-              className={`w-[6px] h-[6px] rounded-full ${badge.dotColor} ${
-                badge.pulse ? "animate-pulse" : ""
+              className={`w-[6px] h-[6px] rounded-full ${
+                assistWarning ? "bg-amber-500" : "bg-emerald-500"
               }`}
+              aria-hidden="true"
             />
-            {badge.text}
-          </span>
-        </div>
-
-        {/* Center: Unified Status Badges & Elapsed Time */}
-        <div
-          className="flex flex-wrap items-center gap-1.5 text-[11px]"
-          aria-label="計測ステータス"
-        >
-          <span
-            className={`hidden xl:inline-flex items-center gap-1 px-2 py-0.5 rounded-[6px] font-medium whitespace-nowrap ${BADGE_TONE_CLASSES[faceTone]}`}
-          >
-            <span>顔トラッキング: {faceStatusLabel}</span>
-            {validFrameRatio !== null && (
-              <span className="text-[10px] font-mono tabular-nums opacity-80">
-                ({(validFrameRatio * 100).toFixed(0)}%)
-              </span>
-            )}
-          </span>
-
-          <span
-            className={`hidden xl:inline-flex items-center gap-1 px-2 py-0.5 rounded-[6px] font-medium whitespace-nowrap ${BADGE_TONE_CLASSES[rppgTone]}`}
-          >
-            <span>rPPG: {rppgStatusLabel}</span>
-            {hasValidSnr && (
-              <span className="text-[10px] font-mono tabular-nums opacity-80">
-                SNR {latestSnrDb.toFixed(1)} dB
-              </span>
-            )}
-          </span>
-
-          <span
-            className={`hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded-[6px] font-medium whitespace-nowrap ${BADGE_TONE_CLASSES[apiTone]}`}
-          >
-            API: {apiLabel}
-          </span>
-
-          <span className="hidden sm:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[6px] bg-[#F1F5F9] text-[#475569] font-medium whitespace-nowrap">
-            <span>経過</span>
-            <span className="font-semibold font-mono tabular-nums text-[#0F172A]">
-              {formatElapsedMmSs(elapsedSec)}
+            <span
+              className={assistWarning ? "text-amber-700" : "text-slate-700"}
+            >
+              {assistWarning ?? "システム正常"}
             </span>
-            {isCameraPaused && (
-              <span className="text-[10px] text-[#B45309] font-mono tabular-nums">
-                (残り {formatElapsedMmSs(pauseRemainingSec)})
+          </div>
+        ) : (
+          <div
+            className="hidden sm:inline-flex items-center border border-slate-200 rounded-md bg-white divide-x divide-slate-200"
+            aria-label="計測ステータス"
+          >
+            <div className="px-2.5 py-1 inline-flex items-baseline gap-1.5 whitespace-nowrap">
+              <span className="text-[11px] text-slate-400">API</span>
+              <span
+                className={`text-xs font-medium tabular-nums ${apiValueClass}`}
+              >
+                {apiValue}
               </span>
-            )}
-          </span>
-        </div>
+            </div>
+
+            <div className="hidden xl:inline-flex px-2.5 py-1 items-baseline gap-1.5 whitespace-nowrap">
+              <span className="text-[11px] text-slate-400">顔検出</span>
+              <span
+                className={`text-xs font-medium tabular-nums ${faceValueClass}`}
+              >
+                {faceValue}
+              </span>
+            </div>
+
+            <div className="hidden md:inline-flex px-2.5 py-1 items-baseline gap-1.5 whitespace-nowrap">
+              <span className="text-[11px] text-slate-400">SNR</span>
+              <span
+                className={`text-xs font-medium font-mono tabular-nums ${snrValueClass}`}
+              >
+                {snrValue}
+              </span>
+            </div>
+
+            <div className="px-2.5 py-1 inline-flex items-baseline gap-1.5 whitespace-nowrap">
+              <span className="text-[11px] text-slate-400">経過</span>
+              <span className="text-xs font-medium font-mono tabular-nums text-slate-700">
+                {formatElapsedMmSs(elapsedSec)}
+              </span>
+              {isCameraPaused && (
+                <span className="text-[11px] font-mono tabular-nums text-amber-600 ml-1">
+                  残り {formatElapsedMmSs(pauseRemainingSec)}
+                </span>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Right: Manual CSV export button */}
         <div className="flex items-center">
@@ -227,10 +241,13 @@ export default function HeaderBar({
             type="button"
             onClick={onExportCsv}
             disabled={logCount === 0}
-            className="min-h-[44px] lg:min-h-[28px] lg:h-[28px] px-3 rounded-[8px] text-[11px] font-medium bg-[#FFFFFF] hover:bg-[#F8FAFC] text-[#0F172A] border border-[#E2E8F0] hover:border-[#CBD5E1] disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer font-mono tabular-nums whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2563EB]"
+            className="min-h-[44px] lg:min-h-[28px] lg:h-[28px] px-3 rounded-md text-xs font-medium bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 hover:border-slate-300 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2563EB]"
             title="検証用推論ログをCSV形式で手動ダウンロードします"
           >
-            検証ログ CSV ({logCount})
+            <span>検証ログ CSV</span>
+            <span className="text-[11px] font-mono tabular-nums text-slate-400">
+              {logCount}
+            </span>
           </button>
         </div>
       </div>
