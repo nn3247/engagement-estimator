@@ -224,3 +224,130 @@ def test_ws_first_frame_auth_and_batch_size_cap(bundle: ModelBundle) -> None:
             verr = ws.receive_json()
             assert verr["type"] == "error"
             assert verr["code"] == "VALIDATION_ERROR"
+
+
+def test_ws_finish_session_returns_session_summary(bundle: ModelBundle) -> None:
+    """Verify finish_session C->S message returns Decision Maker session_summary S->C."""
+    app = create_app(
+        token_verifier=_mock_verifier,
+        bundle_override=bundle,
+        preprocess_workers=0,
+    )
+    with TestClient(app) as client:
+        with client.websocket_connect(
+            "/ws/infer?token=valid-token",
+            headers={"Origin": "http://localhost:3000"},
+        ) as ws:
+            ready = ws.receive_json()
+            assert ready["type"] == "ready"
+
+            ws.send_json(
+                {
+                    "type": "calibration",
+                    "timestamp_ms": 1732600000000,
+                    "duration_sec": 5.0,
+                    "frame_count": 125,
+                    "mean_landmarks": _mean_landmarks(),
+                }
+            )
+            assert ws.receive_json()["status"] == "buffering"
+
+            frames = [_make_frame(i * 0.04) for i in range(int(17.0 * 25) + 1)]
+            ws.send_json({"type": "frames", "frames": frames})
+            pred = ws.receive_json()
+            assert pred["type"] == "prediction"
+
+            ws.send_json(
+                {
+                    "type": "finish_session",
+                    "timestamp_ms": 1732600020000,
+                    "active_duration_sec": 17.0,
+                }
+            )
+            summary = ws.receive_json()
+            assert summary["type"] == "session_summary"
+            assert summary["message_id"] in {
+                "refresh_recovery",
+                "high_focus_sustained",
+                "second_half_rally",
+                "second_half_fatigue",
+                "paced_or_distracted",
+            }
+            assert isinstance(summary["message"], str) and len(summary["message"]) > 0
+            stats = summary["summary_stats"]
+            assert 0.0 <= stats["mean_concentration_pct"] <= 100.0
+            assert 0.0 <= stats["concentrated_ratio_pct"] <= 100.0
+            assert stats["refresh_count"] == 0
+
+
+def test_ws_refresh_suggestion_emitted_when_decision_maker_triggers(
+    bundle: ModelBundle,
+) -> None:
+    """Verify refresh_suggestion is pushed after prediction when Decision Maker fires."""
+    from inference_system.backend.app.api.schemas import (
+        DecisionResult,
+        RefreshSuggestionMessage,
+        SessionContext,
+    )
+    from inference_system.backend.app.decision.decision_maker import (
+        DecisionMaker,
+        DecisionMakerConfig,
+    )
+
+    class _AlwaysSuggestDM(DecisionMaker):
+        def __init__(self) -> None:
+            super().__init__(
+                DecisionMakerConfig(
+                    warmup_grace_sec=0.0,
+                    eval_interval_sec=0.0,
+                    min_window_samples=1,
+                )
+            )
+
+        def evaluate_refresh(self, context: SessionContext) -> DecisionResult:
+            return DecisionResult(
+                should_suggest_refresh=True,
+                refresh_suggestion=RefreshSuggestionMessage(
+                    reason_code="LOW_CONCENTRATION_SUSTAINED",
+                    reason_summary="Concentration dropped for 24s with low EAR indicating eye fatigue.",
+                    dm_score=0.72,
+                    message="集中度が少し低下しています。3分間リフレッシュしませんか？",
+                    recommended_break_sec=180,
+                    cooldown_sec=300,
+                ),
+            )
+
+    app = create_app(
+        token_verifier=_mock_verifier,
+        bundle_override=bundle,
+        preprocess_workers=0,
+        decision_maker_override=_AlwaysSuggestDM(),
+    )
+    with TestClient(app) as client:
+        with client.websocket_connect(
+            "/ws/infer?token=valid-token",
+            headers={"Origin": "http://localhost:3000"},
+        ) as ws:
+            assert ws.receive_json()["type"] == "ready"
+            ws.send_json(
+                {
+                    "type": "calibration",
+                    "timestamp_ms": 1732600000000,
+                    "duration_sec": 5.0,
+                    "frame_count": 125,
+                    "mean_landmarks": _mean_landmarks(),
+                }
+            )
+            assert ws.receive_json()["status"] == "buffering"
+
+            frames = [_make_frame(i * 0.04) for i in range(int(17.0 * 25) + 1)]
+            ws.send_json({"type": "frames", "frames": frames})
+            pred = ws.receive_json()
+            assert pred["type"] == "prediction"
+
+            suggestion = ws.receive_json()
+            assert suggestion["type"] == "refresh_suggestion"
+            assert suggestion["reason_code"] == "LOW_CONCENTRATION_SUSTAINED"
+            assert suggestion["dm_score"] == pytest.approx(0.72)
+            assert suggestion["recommended_break_sec"] == 180
+

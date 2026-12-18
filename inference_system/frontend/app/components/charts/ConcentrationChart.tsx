@@ -90,13 +90,13 @@ export default function ConcentrationChart({
   const aboveFillId = `conc-above-fill-${uid}`;
 
   return (
-    <div className="h-full min-h-0 bg-[#FFFFFF] border border-[#E2E8F0] rounded-[8px] px-3.5 py-2 flex flex-col gap-1 overflow-hidden text-[#0F172A]">
+    <div className="h-full min-h-0 bg-[#FFFFFF] border border-[#E4E2DC] rounded-[4px] px-3 py-1.5 flex flex-col gap-1 overflow-hidden text-[#18181B]">
       <div className="shrink-0 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
           <h3 className="text-[13px] font-semibold text-[#0F172A]">
             集中度スコアの時系列グラフ
           </h3>
-          <span className="text-[11px] text-slate-400 font-mono tabular-nums">
+          <span className="text-[11px] text-[#57534E] font-mono tabular-nums">
             直近120秒 / 閾値 {threshold.toFixed(4)}
           </span>
           {displayedPoint && (
@@ -110,8 +110,8 @@ export default function ConcentrationChart({
 
         <div className="flex items-center gap-2.5">
           <span
-            className={`text-[24px] leading-none font-bold font-mono tabular-nums ${
-              score === null ? "text-slate-400" : "text-slate-900"
+            className={`text-[20px] leading-none font-bold font-mono tabular-nums ${
+              score === null ? "text-[#57534E]" : "text-[#18181B]"
             }`}
           >
             {score !== null ? score.toFixed(3) : "-.---"}
@@ -130,7 +130,7 @@ export default function ConcentrationChart({
         </div>
       </div>
 
-      <div ref={containerRef} className="relative flex-1 min-h-[82px] w-full">
+      <div ref={containerRef} className="relative flex-1 min-h-[68px] w-full">
         <svg
           width="100%"
           height="100%"
@@ -362,19 +362,19 @@ export default function ConcentrationChart({
       </div>
 
       {latestPrediction && (
-        <div className="shrink-0 flex flex-wrap items-center justify-between text-[10px] text-slate-500 font-mono tabular-nums border-t border-[#E2E8F0] pt-1">
+        <div className="shrink-0 flex flex-wrap items-center justify-between text-[10px] text-[#57534E] font-mono tabular-nums border-t border-[#E4E2DC] pt-1">
           <span>
-            <span className="text-slate-400 mr-1">Visual</span>
+            <span className="text-[#57534E] mr-1">Visual</span>
             {latestPrediction.details.visual_score.toFixed(3)}
           </span>
           <span>
-            <span className="text-slate-400 mr-1">Vital</span>
+            <span className="text-[#57534E] mr-1">Vital</span>
             {latestPrediction.details.vital_score !== null
               ? latestPrediction.details.vital_score.toFixed(3)
               : "待機"}
           </span>
           <span>
-            <span className="text-slate-400 mr-1">有効フレーム率</span>
+            <span className="text-[#57534E] mr-1">有効フレーム率</span>
             {(latestPrediction.details.valid_frame_ratio * 100).toFixed(0)}%
           </span>
         </div>

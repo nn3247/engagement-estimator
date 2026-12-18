@@ -10,6 +10,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 interface UseWebcamResult {
   videoRef: React.RefObject<HTMLVideoElement | null>;
+  stream: MediaStream | null;
   isRunning: boolean;
   startCamera: (onReady?: () => void) => Promise<boolean>;
   stopCamera: () => void;
@@ -43,6 +44,7 @@ export function useWebcam(): UseWebcamResult {
   const playPromiseRef = useRef<Promise<void> | null>(null);
   const isMountedRef = useRef(true);
   const requestEpochRef = useRef(0);
+  const [stream, setStream] = useState<MediaStream | null>(null);
   const [isRunning, setIsRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -86,6 +88,7 @@ export function useWebcam(): UseWebcamResult {
     }
 
     if (isMountedRef.current) {
+      setStream(null);
       setIsRunning(false);
     }
   }, []);
@@ -202,6 +205,7 @@ export function useWebcam(): UseWebcamResult {
                 return;
               }
               setError(null);
+              setStream(stream);
               setIsRunning(true);
               onReady?.();
               finish(true);
@@ -236,6 +240,7 @@ export function useWebcam(): UseWebcamResult {
         setError(
           "カメラ起動失敗 (権限または他アプリでの使用状況を確認してください)"
         );
+        setStream(null);
         setIsRunning(false);
         return false;
       }
@@ -243,5 +248,5 @@ export function useWebcam(): UseWebcamResult {
     []
   );
 
-  return { videoRef, isRunning, startCamera, stopCamera, error };
+  return { videoRef, stream, isRunning, startCamera, stopCamera, error };
 }

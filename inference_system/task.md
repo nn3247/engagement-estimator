@@ -9,9 +9,9 @@
 
 ## 1. 今後決定・確認が必要な事項（未決定事項）
 
-1. **【未決定】講義動画コンテンツおよびセクション別 JSON（文字起こし・4択クイズ/解説）の準備・配信方式**:
-   - [`data_collect_eval/public/`](../data_collect_eval/public/) にある既存動画（`cnn.mp4`, `ts2vec.mp4` 等）の流用可否、または新規講義動画の選定（複数動画の切り替え対応有無を含む）。
-   - 動画ファイルのホスティング方式（`frontend/public/` 静的配信 vs Cloud Storage / 外部 CDN 等）および、各セクションの時刻区切り・文字起こし・4択クイズ/解説 JSON の作成。
+1. **【決定済み → [`docs/frontend-assist.md`](./docs/frontend-assist.md) 反映済み】講義動画コンテンツ・静的配信方式・JSON 型仕様**:
+   - 講義動画は [`data_collect_eval/public/cnn.mp4`](../data_collect_eval/public/cnn.mp4) を流用した **`cnn.mp4` 1本固定**（複数動画切り替えなし）とし、`inference_system/frontend/public/cnn.mp4` へコピーして **静的配信（`/cnn.mp4`）** する。
+   - JSON は `sectionId` で紐付けた 2ファイル分離構成（`frontend/app/data/cnn_transcript.json`：時刻区切り・文字起こし、`frontend/app/data/cnn_quizzes.json`：4択クイズ/解説）とし、TypeScript から直接 `import` する。`frontend/app/types.ts` へ追加する型定義（`TranscriptSegment`, `LectureSection`, `LectureTranscriptData`, `QuizChoices`, `QuizChoiceIndex`, `LectureQuizItem`, `LectureQuizData`）も [`docs/frontend-assist.md`](./docs/frontend-assist.md) 2節にて確定済み（残作業：Phase 5.3 での動画コピー・型追加・JSON 本体作成）。
 2. **【未決定】Cloud Run 本番デプロイ先インフラ情報 & 本番用環境変数・シークレットの準備**:
    - Cloud Run デプロイ先の **GCP プロジェクト ID・リージョン（例: `asia-northeast1`）** が未確定。
    - 共用する `data_collect` Firebase プロジェクトの環境変数・サービスアカウント、`EXPERIMENT_PASSWORD`、本番 WebSocket URL、`ALLOWED_ORIGINS`（新規 Vercel 本番ドメイン・プレビューURL許容方針）、および新規の **`ANTHROPIC_API_KEY` / `CLAUDE_MODEL_ID`（Vercel 環境変数）** の設定（`INFERENCE_REQUIRE_AUTH=false` 等の開発用バイパスはローカル開発のみとし本番では無効化する運用確認を含む）。
@@ -52,24 +52,26 @@
 ### Phase 5: アシスト画面・Decision Maker・開始フロー統一の実装
 
 #### 5.1 バックエンド 3層独立リファクタリング & Decision Maker・WS拡張（`inference_system/backend`）
-- [ ] [`backend/app/`](./backend/app/) を **API通信・調整層（`api/`）・前処理/推論層（`inference/`）・Decision Maker層（`decision/`）** の3サブパッケージへ分離し、既存の `session.py` / `preprocessor.py` / `predictor.py` / `schemas.py` は再エクスポート互換を維持する（[`docs/backend-inference.md`](./docs/backend-inference.md) 0節の非干渉原則に準拠）。
-- [ ] [`schemas.py`](./backend/app/schemas.py)（`api/schemas.py`）に C→S `finish_session`、S→C `refresh_suggestion` / `session_summary` メッセージ型定義、および読み取り専用 DTO（`PredictionResult` / `SessionContext` / `DecisionResult`）の型定義を追加する（[`docs/websocket-api.md`](./docs/websocket-api.md) 準拠）。
-- [ ] [`config.yaml`](./backend/config.yaml) を `auth` / `inference` / `decision_maker` の独立セクション構成に整理し、`preprocess_workers: 0`（`asyncio.to_thread` ＋ セッション単位排他優先）への変更と Decision Maker 設定項目（`eval_interval_sec: 30`, `warmup_grace_sec: 90`, `low_focus_ratio_threshold: 0.70`, `ear_ratio < 0.85`, 視線/頭部閾値, `dm_score_threshold: 0.60`, `cooldown_sec: 300`, `recommended_break_sec: 180`, 終了時5カテゴリ候補メッセージ群）を追加する。
-- [ ] `backend/app/decision/decision_maker.py` を新規実装し、`inference/` 内部へ一切依存せず、かつ「前回介入時刻・クールダウン状態」等の隠れ状態を持たない**純粋な入出力（ステートレス）**として、`PredictionResult` + `SessionContext` から二段構え（前段ルール集計＋英語理由・スコア `>= 0.60` 採択）によるリフレッシュ提案判定、および優先順位付きの終了時5カテゴリ候補メッセージ選択を行うロジックを組み込む。
-- [ ] `backend/app/api/coordinator.py`（薄いセッション調整役）および `routes.py` / [`main.py`](./backend/app/main.py) を実装し、`asyncio.to_thread` ＋ セッション単位排他制御による推論実行、経過時間・介入履歴・クールダウン状態の保持＆ `SessionContext` 組み立て、`try-except` による例外隔離のもとでの Decision Maker 連携（`finish_session` 受信・定期評価）を実装し、`backend/tests/test_decision_maker.py`（時系列境界ケースの単体テスト）および WS 結合テストを追加する。
+- [x] [`backend/app/`](./backend/app/) を **API通信・調整層（`api/`）・前処理/推論層（`inference/`）・Decision Maker層（`decision/`）** の3サブパッケージへ分離し、既存の `session.py` / `preprocessor.py` / `predictor.py` / `schemas.py` は再エクスポート互換を維持する（[`docs/backend-inference.md`](./docs/backend-inference.md) 0節の非干渉原則に準拠）。
+- [x] [`schemas.py`](./backend/app/schemas.py)（`api/schemas.py`）に C→S `finish_session`、S→C `refresh_suggestion` / `session_summary` メッセージ型定義、および読み取り専用 DTO（`PredictionResult` / `SessionContext` / `DecisionResult`）の型定義を追加する（[`docs/websocket-api.md`](./docs/websocket-api.md) 準拠）。
+- [x] [`config.yaml`](./backend/config.yaml) を `auth` / `inference` / `decision_maker` の独立セクション構成に整理し、`preprocess_workers: 0`（`asyncio.to_thread` ＋ セッション単位排他優先）への変更と Decision Maker 設定項目（`eval_interval_sec: 30`, `warmup_grace_sec: 90`, `low_focus_ratio_threshold: 0.70`, `ear_ratio < 0.85`, 視線/頭部閾値, `dm_score_threshold: 0.60`, `cooldown_sec: 300`, `recommended_break_sec: 180`, 終了時5カテゴリ候補メッセージ群）を追加する。
+- [x] `backend/app/decision/decision_maker.py` を新規実装し、`inference/` 内部へ一切依存せず、かつ「前回介入時刻・クールダウン状態」等の隠れ状態を持たない**純粋な入出力（ステートレス）**として、`PredictionResult` + `SessionContext` から二段構え（前段ルール集計＋英語理由・スコア `>= 0.60` 採択）によるリフレッシュ提案判定、および優先順位付きの終了時5カテゴリ候補メッセージ選択を行うロジックを組み込む。
+- [x] `backend/app/api/coordinator.py`（薄いセッション調整役）および `routes.py` / [`main.py`](./backend/app/main.py) を実装し、`asyncio.to_thread` ＋ セッション単位排他制御による推論実行、経過時間・介入履歴・クールダウン状態の保持＆ `SessionContext` 組み立て、`try-except` による例外隔離のもとでの Decision Maker 連携（`finish_session` 受信・定期評価）を実装し、`backend/tests/test_decision_maker.py`（時系列境界ケースの単体テスト）および WS 結合テストを追加する。
 
 #### 5.2 フロントエンド 統合ナビゲーション & 開始フロー統一（`inference_system/frontend`）
-- [ ] `HeaderBar.tsx` / `InferenceApp.tsx` 等を拡張し、同意後に **「アシスト」画面** と **「ダッシュボード（開発者モード）」画面** を WebSocket・カメラ・履歴を維持したまま切り替えられる上部タブ構成を実装する（アシスト画面完成時にデフォルト画面を「アシスト」へ切り替える）。
-- [ ] `useInferenceSession.ts` / `CameraPreview.tsx` 等を更新し、両モード共通で **「カメラ起動 → 待機状態（`CameraReady`：顔位置確認）→ 動画再生（アシスト）／測定開始（開発者モード）押下で 5秒キャリブレーション → 推論（＋動画再生）開始」** の状態遷移へ統一する（[`docs/frontend-core.md`](./docs/frontend-core.md) の `<video>` `AbortError` 再発防止ルールを厳守）。
-- [ ] `types.ts` / `useInferenceSession.ts` に `refresh_suggestion` / `session_summary` 受信および `finish_session` 送信ハンドリングを実装する。
+- [x] `HeaderBar.tsx` / `InferenceApp.tsx` 等を拡張し、同意後に **「アシスト」画面** と **「ダッシュボード（開発者モード）」画面** を WebSocket・カメラ・履歴を維持したまま切り替えられる上部タブ構成を実装する（アシスト画面完成時にデフォルト画面を「アシスト」へ切り替える）。
+- [x] `useInferenceSession.ts` / `CameraPreview.tsx` 等を更新し、両モード共通で **「カメラ起動 → 待機状態（`CameraReady`：顔位置確認）→ 動画再生（アシスト）／測定開始（開発者モード）押下で 5秒キャリブレーション → 推論（＋動画再生）開始」** の状態遷移へ統一する（[`docs/frontend-core.md`](./docs/frontend-core.md) の `<video>` `AbortError` 再発防止ルールを厳守）。
+- [x] `types.ts` / `useInferenceSession.ts` に `refresh_suggestion` / `session_summary` 受信および `finish_session` 送信ハンドリングを実装する。
 
 #### 5.3 アシスト画面・各学習支援機能の実装（`inference_system/frontend`）
-- [ ] 講義動画コンテンツおよびセクション定義・タイムスタンプ付き文字起こし・4択クイズ/解説 JSON（`frontend/app/data/` 等）を作成・配置する。
-- [ ] `frontend/app/api/summarize/route.ts`（Next.js API Route）を実装し、`CLAUDE_MODEL_ID`（デフォルト `claude-haiku-4-5-20251001`）で `0:00 〜 currentTime` までの文字起こし（`12,000文字` 上限・前後分割抽出）を約 250〜350文字固定構造で要約するエンドポイント（`x-experiment-password` ＋ Firebase `Authorization: Bearer <ID_TOKEN>` 検証、最小15秒間隔・セッション10回/1時間20回レート制限、429応答付き）を構築する。
-- [ ] `AssistWorkspace.tsx`・`VideoLecturePlayer.tsx`（左メイン動画プレイヤー・カメラ小窓プレビュー・再生トリガーでのキャリブレーション連動）を実装する。
-- [ ] `AssistChatPanel.tsx` を実装し、再生時刻に連動した文字起こし順次表示、セクション完了時／ボタン押下時の 4択クイズカード出題＆即時正誤・解説表示、Claude 要約ボタン（30秒クールダウンタイマー付き）＆要約結果表示を組み込む。
-- [ ] `RefreshSuggestionBanner.tsx` を実装し、`refresh_suggestion` 受信時の事前選択 UI（「リフレッシュ期間に入りますか？」で誤推定防止）および「休憩する」選択時の動画一時停止＋`pause` 送信・3分間（180秒）カウントダウンタイマー＋固定メッセージ休憩画面・`resume` 再開連携を構築する。
-- [ ] `SessionSummaryView.tsx` を実装し、動画再生終了時にフロントエンドの既存メモリ履歴（`verificationLogs`）から縦軸 `%`（`0% 〜 100%`）の集中度グラフ（インライン SVG）および「復習タイムスタンプ一覧」を描画し、Cloud Run から返却された Decision Maker の一言メッセージと共に表示する。
+- [x] [`data_collect_eval/public/cnn.mp4`](../data_collect_eval/public/cnn.mp4) を `frontend/public/cnn.mp4` へコピーし、静的配信（`/cnn.mp4`）を配置する。
+- [x] [`frontend/app/types.ts`](./frontend/app/types.ts) に [`docs/frontend-assist.md`](./docs/frontend-assist.md) 2節で定義した時刻区切り・文字起こし用型（`TranscriptSegment`, `LectureSection`, `LectureTranscriptData`）および 4択クイズ/解説用型（`QuizChoices`, `QuizChoiceIndex`, `LectureQuizItem`, `LectureQuizData`）を追加する。
+- [x] `frontend/app/data/cnn_transcript.json`（時刻区切り・文字起こし）および `frontend/app/data/cnn_quizzes.json`（4択クイズ/解説）を作成・配置する（TS から直接 `import`）。
+- [x] `frontend/app/api/summarize/route.ts`（Next.js API Route）を実装し、`CLAUDE_MODEL_ID`（デフォルト `claude-haiku-4-5-20251001`）で `0:00 〜 currentTime` までの文字起こし（`12,000文字` 上限・前後分割抽出）を約 250〜350文字固定構造で要約するエンドポイント（`x-experiment-password` ＋ Firebase `Authorization: Bearer <ID_TOKEN>` 検証、最小15秒間隔・セッション10回/1時間20回レート制限、429応答付き）を構築する。
+- [x] `AssistWorkspace.tsx`・`VideoLecturePlayer.tsx`（左メイン動画プレイヤー・カメラ小窓プレビュー・再生トリガーでのキャリブレーション連動）を実装する。
+- [x] `AssistChatPanel.tsx` を実装し、再生時刻に連動した文字起こし順次表示、セクション完了時／ボタン押下時の 4択クイズカード出題＆即時正誤・解説表示、Claude 要約ボタン（30秒クールダウンタイマー付き）＆要約結果表示を組み込む。
+- [x] `RefreshSuggestionBanner.tsx` を実装し、`refresh_suggestion` 受信時の事前選択 UI（「リフレッシュ期間に入りますか？」で誤推定防止）および「休憩する」選択時の動画一時停止＋`pause` 送信・3分間（180秒）カウントダウンタイマー＋固定メッセージ休憩画面・`resume` 再開連携を構築する。
+- [x] `SessionSummaryView.tsx` を実装し、動画再生終了時にフロントエンドの既存メモリ履歴（`verificationLogs`）から縦軸 `%`（`0% 〜 100%`）の集中度グラフ（インライン SVG）および「復習タイムスタンプ一覧」を描画し、Cloud Run から返却された Decision Maker の一言メッセージと共に表示する。
 
 ### Phase 6: ローカル結合確認・コンテナ軽量化 & クラウド検証・デプロイ
 

@@ -23,6 +23,8 @@ import type {
   SessionPhase,
   VerificationLogRow,
   WsPredictionMessage,
+  WsRefreshSuggestionMessage,
+  WsSessionSummaryMessage,
 } from "../types";
 
 const TARGET_FPS = 25;
@@ -38,6 +40,7 @@ export interface UseInferenceSessionOptions {
   canvasRef: React.RefObject<HTMLCanvasElement | null>;
   faceLandmarkerRef: React.RefObject<FaceLandmarker | null>;
   isModelReady: boolean;
+  isCameraRunning: boolean;
   startCamera: (onReady?: () => void) => Promise<boolean>;
   stopCamera: () => void;
   getIdToken: (forceRefresh?: boolean) => Promise<string>;
@@ -61,10 +64,21 @@ export interface UseInferenceSessionResult {
   sessionId: string | null;
   uid: string | null;
   totalPausedMs: number;
+  refreshSuggestion: WsRefreshSuggestionMessage | null;
+  refreshSuggestionNonce: number;
+  disconnectNonce: number;
+  sessionSummary: WsSessionSummaryMessage | null;
+  isSummaryLoading: boolean;
   warmupBackend: () => Promise<void>;
+  prepareCamera: () => Promise<boolean>;
+  stopCameraPreview: () => void;
   startSession: () => Promise<void>;
   pauseSession: () => void;
   resumeSession: () => Promise<void>;
+  finishSession: (activeDurationSec?: number) => void;
+  triggerRefreshSuggestion: () => void;
+  dismissRefreshSuggestion: () => void;
+  resetToReady: () => void;
 }
 
 export function useInferenceSession({
@@ -72,6 +86,7 @@ export function useInferenceSession({
   canvasRef,
   faceLandmarkerRef,
   isModelReady,
+  isCameraRunning,
   startCamera,
   stopCamera,
   getIdToken,
@@ -97,6 +112,20 @@ export function useInferenceSession({
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [uid, setUid] = useState<string | null>(null);
   const [totalPausedMs, setTotalPausedMs] = useState(0);
+  const [refreshSuggestion, setRefreshSuggestion] =
+    useState<WsRefreshSuggestionMessage | null>(null);
+  const [refreshSuggestionNonce, setRefreshSuggestionNonce] = useState(0);
+  const [disconnectNonce, setDisconnectNonce] = useState(0);
+  const [sessionSummary, setSessionSummary] =
+    useState<WsSessionSummaryMessage | null>(null);
+  const [isSummaryLoading, setIsSummaryLoading] = useState(false);
+
+  const isCameraRunningRef = useRef(isCameraRunning);
+  useEffect(() => {
+    isCameraRunningRef.current = isCameraRunning;
+  }, [isCameraRunning]);
+
+  const summaryTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Mutable refs for 25fps rAF loop & WebSocket lifecycle
   const wsRef = useRef<WebSocket | null>(null);
@@ -147,6 +176,10 @@ export function useInferenceSession({
       clearInterval(pauseCountdownTimerRef.current);
       pauseCountdownTimerRef.current = null;
     }
+    if (summaryTimeoutRef.current !== null) {
+      clearTimeout(summaryTimeoutRef.current);
+      summaryTimeoutRef.current = null;
+    }
   }, []);
 
   const flushBatch = useCallback(() => {
@@ -188,7 +221,12 @@ export function useInferenceSession({
 
   const captureStep = useCallback(
     (timestamp: number) => {
-      if (isPausedRef.current || phaseRef.current === "idle") {
+      if (
+        isPausedRef.current ||
+        phaseRef.current === "idle" ||
+        phaseRef.current === "finished" ||
+        phaseRef.current === "error"
+      ) {
         return;
       }
       if (captureLoopRef.current) {
@@ -237,6 +275,11 @@ export function useInferenceSession({
         }
 
         const lm = hasFace ? result.faceLandmarks[0] : null;
+
+        // ── 0. カメラ待機状態 (CameraReady: 顔位置確認のみ、送信しない) ───
+        if (phaseRef.current === "camera_ready") {
+          return;
+        }
 
         // ── 1. 5秒間の正面注視キャリブレーション中 ───────────────────
         if (phaseRef.current === "calibrating") {
@@ -497,10 +540,36 @@ export function useInferenceSession({
           // L-2: 毎秒の全件配列コピーを避け Ref へ O(1) 追記し、件数のみ state 更新する
           verificationLogsRef.current.push(logRow);
           setLogCount(verificationLogsRef.current.length);
+        } else if (msg.type === "refresh_suggestion") {
+          setRefreshSuggestion(msg);
+          setRefreshSuggestionNonce((n) => n + 1);
+        } else if (msg.type === "session_summary") {
+          if (summaryTimeoutRef.current !== null) {
+            clearTimeout(summaryTimeoutRef.current);
+            summaryTimeoutRef.current = null;
+          }
+          setSessionSummary(msg);
+          setIsSummaryLoading(false);
+          // サマリー受信完了後に WS を安全にクローズする
+          intentionalCloseRef.current = true;
+          try {
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.close(1000, "Session finished");
+            }
+          } catch {
+            // ignore
+          }
         } else if (msg.type === "warning") {
           setServerWarning(msg.message);
         } else if (msg.type === "error") {
-          setErrorMessage(`${msg.code}: ${msg.message}`);
+          if (msg.code === "PAUSE_TIMEOUT") {
+            setErrorMessage(null);
+            setServerWarning(
+              "接続が切断されました。再度カメラを起動して視聴を再開してください"
+            );
+          } else {
+            setErrorMessage(`${msg.code}: ${msg.message}`);
+          }
         }
       } catch (err) {
         console.warn("[WS] メッセージ解析失敗:", err);
@@ -527,11 +596,13 @@ export function useInferenceSession({
       isPausedRef.current = false;
       setIsCameraPaused(false);
       setPauseRemainingSec(PAUSE_TIMEOUT_SEC);
+      setDisconnectNonce((n) => n + 1);
 
       // Pause Timeout (4008): 待機状態へ戻し、グラフ履歴・検証ログは保持する
       if (ev.code === 4008) {
+        setErrorMessage(null);
         setServerWarning(
-          "一時停止が5分間続いたためサーバー接続を終了しました（検証ログは引き続きダウンロード可能です）。"
+          "接続が切断されました。再度カメラを起動して視聴を再開してください"
         );
         updatePhase("idle");
         return;
@@ -561,15 +632,63 @@ export function useInferenceSession({
     };
   }, [clearTimers, getIdToken, startCaptureLoop, stopCamera, updatePhase]);
 
+  const prepareCamera = useCallback(async (): Promise<boolean> => {
+    if (!isModelReady) {
+      setErrorMessage("MediaPipe モデルの初期化完了をお待ちください。");
+      return false;
+    }
+
+    closeActiveWebSocket();
+    intentionalCloseRef.current = false;
+    isPausedRef.current = false;
+    setIsCameraPaused(false);
+    setPauseRemainingSec(PAUSE_TIMEOUT_SEC);
+    setServerWarning(null);
+    setErrorMessage(null);
+    setRefreshSuggestion(null);
+    setSessionSummary(null);
+    setIsSummaryLoading(false);
+
+    if (!isCameraRunningRef.current) {
+      const camOk = await startCamera();
+      if (!camOk) {
+        updatePhase("error");
+        return false;
+      }
+    }
+
+    updatePhase("camera_ready");
+    startCaptureLoop();
+    return true;
+  }, [
+    closeActiveWebSocket,
+    isModelReady,
+    startCamera,
+    startCaptureLoop,
+    updatePhase,
+  ]);
+
+  const stopCameraPreview = useCallback(() => {
+    if (phaseRef.current !== "camera_ready") return;
+    clearTimers();
+    stopCamera();
+    updatePhase("idle");
+  }, [clearTimers, stopCamera, updatePhase]);
+
   const startSession = useCallback(async () => {
     if (!isModelReady) {
       setErrorMessage("MediaPipe モデルの初期化完了をお待ちください。");
       return;
     }
 
+    const reuseRunningCamera =
+      phaseRef.current === "camera_ready" && isCameraRunningRef.current;
+
     // 既存の接続（一時停止中の WS など）があれば安全に閉じてから新規開始する
     closeActiveWebSocket();
-    stopCamera();
+    if (!reuseRunningCamera) {
+      stopCamera();
+    }
 
     intentionalCloseRef.current = false;
     isPausedRef.current = false;
@@ -583,6 +702,9 @@ export function useInferenceSession({
     setServerWarning(null);
     setErrorMessage(null);
     setWarmupElapsedSec(0);
+    setRefreshSuggestion(null);
+    setSessionSummary(null);
+    setIsSummaryLoading(false);
     sessionStartPerfMsRef.current = null;
     cachedCalibrationRef.current = null;
     calibFramesRef.current = [];
@@ -590,10 +712,12 @@ export function useInferenceSession({
     calibLastTickMsRef.current = null;
     frameBatchRef.current = [];
 
-    const camOk = await startCamera();
-    if (!camOk) {
-      updatePhase("error");
-      return;
+    if (!reuseRunningCamera) {
+      const camOk = await startCamera();
+      if (!camOk) {
+        updatePhase("error");
+        return;
+      }
     }
 
     await connectWebSocket();
@@ -609,8 +733,10 @@ export function useInferenceSession({
   const pauseSession = useCallback(() => {
     if (
       phaseRef.current === "idle" ||
+      phaseRef.current === "camera_ready" ||
       phaseRef.current === "connecting" ||
       phaseRef.current === "paused" ||
+      phaseRef.current === "finished" ||
       phaseRef.current === "error" ||
       isPausedRef.current
     ) {
@@ -621,6 +747,7 @@ export function useInferenceSession({
     flushBatch();
     isPausedRef.current = true;
     setIsCameraPaused(true);
+    setRefreshSuggestion(null);
     updatePhase("paused");
 
     if (rafRef.current !== null) {
@@ -654,8 +781,10 @@ export function useInferenceSession({
           }
           isPausedRef.current = false;
           setIsCameraPaused(false);
+          setDisconnectNonce((n) => n + 1);
+          setErrorMessage(null);
           setServerWarning(
-            "停止から5分経過したため推論接続を終了しました（検証ログは保持されています）。"
+            "接続が切断されました。再度カメラを起動して視聴を再開してください"
           );
           updatePhase("idle");
           return 0;
@@ -678,6 +807,7 @@ export function useInferenceSession({
       isPausedRef.current = false;
       setIsCameraPaused(false);
       setPauseRemainingSec(PAUSE_TIMEOUT_SEC);
+      setDisconnectNonce((n) => n + 1);
       setErrorMessage(
         "推論サーバーとの接続が既に切断されているため再開できません（グラフ履歴・検証ログは保持されています）。「カメラ起動・測定開始」から新しく開始してください。"
       );
@@ -733,6 +863,155 @@ export function useInferenceSession({
     updatePhase,
   ]);
 
+  const buildLocalFallbackSummary = useCallback((): WsSessionSummaryMessage => {
+    const logs = verificationLogsRef.current;
+    if (logs.length === 0) {
+      return {
+        type: "session_summary",
+        message_id: "paced_or_distracted",
+        message:
+          "長時間の視聴お疲れさまでした！記録された復習ポイントや文字起こしから気になる箇所を振り返ってみてくださいね。",
+        summary_stats: {
+          mean_concentration_pct: 0,
+          concentrated_ratio_pct: 0,
+          second_half_delta: 0,
+          refresh_count: 0,
+        },
+      };
+    }
+    const scores = logs.map((r) => r.concentration_score);
+    const avg = scores.reduce((a, b) => a + b, 0) / scores.length;
+    const focusedRatio =
+      logs.filter((r) => r.is_concentrated).length / logs.length;
+    const mid = Math.floor(scores.length / 2);
+    const delta =
+      mid > 0
+        ? scores.slice(mid).reduce((a, b) => a + b, 0) / (scores.length - mid) -
+          scores.slice(0, mid).reduce((a, b) => a + b, 0) / mid
+        : 0;
+
+    return {
+      type: "session_summary",
+      message_id:
+        avg >= 0.65 && delta >= -0.05
+          ? "high_focus_sustained"
+          : delta >= 0.05
+            ? "second_half_rally"
+            : avg >= 0.52 && delta <= -0.08
+              ? "second_half_fatigue"
+              : "paced_or_distracted",
+      message:
+        avg >= 0.65 && delta >= -0.05
+          ? "最後までバッチリ集中できていましたね！この調子なら内容もしっかり身についているはずです。お疲れさまでした！"
+          : delta >= 0.05
+            ? "後半にかけてグッと集中力が上がっていましたね！尻上がりにペースを掴めていて素晴らしいです！"
+            : avg >= 0.52 && delta <= -0.08
+              ? "前半はとても集中できていましたが、後半は少し疲れが出てきたみたいです。復習タイムスタンプから後半のポイントだけ軽く見直してみましょう！"
+              : "長時間の視聴お疲れさまでした！少し気が散りやすいタイミングがあったみたいなので、記録された復習ポイントから気になる箇所だけチェックしてみてくださいね。",
+      summary_stats: {
+        mean_concentration_pct: Number((avg * 100).toFixed(1)),
+        concentrated_ratio_pct: Number((focusedRatio * 100).toFixed(1)),
+        second_half_delta: Number(delta.toFixed(4)),
+        refresh_count: 0,
+      },
+    };
+  }, []);
+
+  const finishSession = useCallback(
+    (activeDurationSec?: number) => {
+      if (phaseRef.current === "finished") return;
+
+      flushBatch();
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+      if (pauseCountdownTimerRef.current !== null) {
+        clearInterval(pauseCountdownTimerRef.current);
+        pauseCountdownTimerRef.current = null;
+      }
+      stopCamera();
+      isPausedRef.current = false;
+      setIsCameraPaused(false);
+      setRefreshSuggestion(null);
+      updatePhase("finished");
+
+      const ws = wsRef.current;
+      const resolvedActiveSec =
+        activeDurationSec ??
+        verificationLogsRef.current[verificationLogsRef.current.length - 1]
+          ?.time ??
+        0;
+
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        setIsSummaryLoading(true);
+        try {
+          ws.send(
+            JSON.stringify({
+              type: "finish_session",
+              timestamp_ms: Date.now(),
+              active_duration_sec: Number(resolvedActiveSec.toFixed(3)),
+            })
+          );
+        } catch {
+          setIsSummaryLoading(false);
+          setSessionSummary(buildLocalFallbackSummary());
+          return;
+        }
+
+        if (summaryTimeoutRef.current !== null) {
+          clearTimeout(summaryTimeoutRef.current);
+        }
+        summaryTimeoutRef.current = setTimeout(() => {
+          summaryTimeoutRef.current = null;
+          setIsSummaryLoading(false);
+          setSessionSummary((prev) => prev ?? buildLocalFallbackSummary());
+          closeActiveWebSocket();
+        }, 4000);
+      } else {
+        setIsSummaryLoading(false);
+        setSessionSummary(buildLocalFallbackSummary());
+      }
+    },
+    [
+      buildLocalFallbackSummary,
+      closeActiveWebSocket,
+      flushBatch,
+      stopCamera,
+      updatePhase,
+    ]
+  );
+
+  const triggerRefreshSuggestion = useCallback(() => {
+    setRefreshSuggestion({
+      type: "refresh_suggestion",
+      reason_code: "MANUAL_TRIGGER",
+      reason_summary: "Manually triggered refresh suggestion from developer mode.",
+      dm_score: 0.72,
+      message: "集中度が少し低下しています。3分間リフレッシュしませんか？",
+      recommended_break_sec: 180,
+      cooldown_sec: 300,
+    });
+    setRefreshSuggestionNonce((n) => n + 1);
+  }, []);
+
+  const dismissRefreshSuggestion = useCallback(() => {
+    setRefreshSuggestion(null);
+  }, []);
+
+  const resetToReady = useCallback(() => {
+    closeActiveWebSocket();
+    stopCamera();
+    isPausedRef.current = false;
+    setIsCameraPaused(false);
+    setRefreshSuggestion(null);
+    setSessionSummary(null);
+    setIsSummaryLoading(false);
+    setServerWarning(null);
+    setErrorMessage(null);
+    updatePhase("idle");
+  }, [closeActiveWebSocket, stopCamera, updatePhase]);
+
   const getVerificationLogs = useCallback(
     (): readonly VerificationLogRow[] => verificationLogsRef.current,
     []
@@ -774,9 +1053,20 @@ export function useInferenceSession({
     sessionId,
     uid,
     totalPausedMs,
+    refreshSuggestion,
+    refreshSuggestionNonce,
+    disconnectNonce,
+    sessionSummary,
+    isSummaryLoading,
     warmupBackend,
+    prepareCamera,
+    stopCameraPreview,
     startSession,
     pauseSession,
     resumeSession,
+    finishSession,
+    triggerRefreshSuggestion,
+    dismissRefreshSuggestion,
+    resetToReady,
   };
 }

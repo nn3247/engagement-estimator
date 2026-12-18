@@ -96,7 +96,7 @@ export default function GazeChart({ data }: GazeChartProps) {
   const baselineY = PAD.top + innerH;
 
   return (
-    <div className="h-full min-h-0 bg-[#FFFFFF] border border-[#E2E8F0] rounded-[8px] px-3.5 py-2 flex flex-col gap-1 overflow-hidden text-[#0F172A]">
+    <div className="h-full min-h-0 bg-[#FFFFFF] border border-[#E4E2DC] rounded-[4px] px-3.5 py-2 flex flex-col gap-1 overflow-hidden text-[#18181B]">
       <div className="shrink-0 flex flex-wrap items-center justify-between gap-1.5">
         <div className="flex items-baseline gap-2">
           <h3 className="text-[13px] font-semibold text-[#0F172A]">

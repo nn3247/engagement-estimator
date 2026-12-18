@@ -25,10 +25,9 @@
 | [ヘッダー] タイトル / [アシスト | 開発者モード] タブ / 状態 / 経過時間 |
 +--------------------------------------------+--------------------------+
 |                                            | [チャット型パネル]       |
-|                                            |  - 動画文字起こし (順次) |
-|          講義動画プレイヤー                |  - 4択クイズカード       |
-|         (再生操作・進捗シーク)             |    & 即時解説            |
-|                              +----------+  |  - Claude 要約結果       |
+|                                            |  - 4択クイズカード       |
+|          講義動画プレイヤー                |    & 即時解説            |
+|         (再生操作・進捗シーク)             |  - Claude 要約結果       |
 |                              | カメラ   |  |                          |
 |                              | 小窓HUD  |  |                          |
 |                              +----------+  |                          |
@@ -49,20 +48,83 @@
 
 ## 2. 講義動画・セクション・JSON データ仕様
 
-- **動画およびデータ配置**: 事前用意した講義動画（1本または複数本）を `inference_system/frontend/public/` 等に配置し、各動画に対応する**セクション定義・タイムスタンプ付き文字起こし・4択クイズ/解説 JSON** を `inference_system/frontend` 内に静的配置する。
-- **JSON データ構造イメージ（動画単位）**:
-  - 動画メタ情報（`videoId`, `title`, `videoSrc`, `durationSec`）
-  - セクション配列（`sections[]`）:
-    - `sectionId`, `title`, `startSec`, `endSec`
-    - `transcripts[]`: `{ id, startSec, endSec, speaker?, text }`（チャット型タイムライン表示および Claude 要約の入力ソース）
-    - `quizzes[]`: `{ id, question, choices: [4択], correctIndex, explanation }`（4択クイズと解説）
+- **講義動画コンテンツ・配信方式**:
+  - コンテンツは [`data_collect_eval/public/cnn.mp4`](../../data_collect_eval/public/cnn.mp4) を流用した **`cnn.mp4` 1本固定** とする（複数動画の切り替え UI・一覧管理は設けない）。
+  - 配信方式は **静的配信** とし、`inference_system/frontend/public/cnn.mp4` に配置して Vercel から `/cnn.mp4` として配信する。
+- **JSON ファイル構成・配置・読み込み方式**:
+  - 用途別に **2つの JSON ファイルへ分離** し、`sectionId` で紐付けて管理する。
+    1. **時刻区切り・文字起こし用 JSON**: `inference_system/frontend/app/data/cnn_transcript.json`
+    2. **4択クイズ/解説用 JSON**: `inference_system/frontend/app/data/cnn_quizzes.json`
+  - いずれも `inference_system/frontend/app/data/` に静的配置し、TypeScript から**直接 `import`** する（ビルド時の型チェックが効き、クライアント UI とサーバー側 `POST /api/summarize` の双方から追加 `fetch` なしで直接参照可能）。
+- **TypeScript 型定義仕様（`inference_system/frontend/app/types.ts` へ追加）**:
+  - 時刻区切り・文字起こし用 JSON は **セクション階層型**（動画メタ情報 + `sections[]` 配下に `transcripts[]`）、4択クイズ/解説用 JSON は **問題フラット配列型**（`quizzes[]`、4要素固定タプル `[string, string, string, string]`・`correctIndex: 0 | 1 | 2 | 3`・任意の `triggerSec?`）とする。
+
+```ts
+// ------------------------------------------------------------
+// アシスト画面用 講義動画・文字起こし・4択クイズ JSON 型定義
+// （inference_system/frontend/app/types.ts へ追加）
+// ------------------------------------------------------------
+
+/** 文字起こし1セグメント（発話・字幕単位） */
+export interface TranscriptSegment {
+  id: string;
+  startSec: number;
+  endSec: number;
+  text: string;
+  speaker?: string;
+}
+
+/** 講義セクション（時刻区切り単位） */
+export interface LectureSection {
+  sectionId: string;
+  title: string;
+  startSec: number;
+  endSec: number;
+  transcripts: TranscriptSegment[];
+}
+
+/** 時刻区切り・文字起こし用 JSON ルート型（app/data/cnn_transcript.json） */
+export interface LectureTranscriptData {
+  videoId: string;
+  title: string;
+  /** 静的配信パス（固定: "/cnn.mp4"） */
+  videoSrc: string;
+  durationSec: number;
+  sections: LectureSection[];
+}
+
+/** 4択選択肢タプル */
+export type QuizChoices = [string, string, string, string];
+
+/** 正解選択肢インデックス（0〜3） */
+export type QuizChoiceIndex = 0 | 1 | 2 | 3;
+
+/** 4択クイズ1問（4択クイズ/解説用 JSON の要素） */
+export interface LectureQuizItem {
+  id: string;
+  /** 対応する LectureSection.sectionId */
+  sectionId: string;
+  question: string;
+  choices: QuizChoices;
+  correctIndex: QuizChoiceIndex;
+  explanation: string;
+  /** 任意指定の出題時刻（秒）。未指定時は対応 sectionId の endSec で出題 */
+  triggerSec?: number;
+}
+
+/** 4択クイズ/解説用 JSON ルート型（app/data/cnn_quizzes.json） */
+export interface LectureQuizData {
+  videoId: string;
+  quizzes: LectureQuizItem[];
+}
+```
 
 ---
 
 ## 3. 各アシスト機能の詳細要件
 
-### 3.1 チャット型 文字起こし & 4択クイズ・解説
-- **文字起こし表示**: 動画の再生進行（`currentTime`）に合わせて、該当タイムスタンプの文字起こしメッセージがチャットパネルへ順次追加・表示される。
+### 3.1 チャット型 4択クイズ・解説（文字起こしは画面非表示・要約入力専用）
+- **文字起こしの扱い**: `cnn_transcript.json` の文字起こし本文はチャットパネルへ画面表示せず、ユーザーが Claude 要約を要求した際にサーバー側（`POST /api/summarize`）で `0:00 〜 currentTime` 分を抽出・送信する内部ソースとして使用する。
 - **4択クイズの出題**:
   - 各セクションの終了時刻（`endSec`）に到達したタイミング、またはユーザーがチャットパネル上のクイズ出題ボタンを押下したタイミングで、そのセクションの4択クイズカードをチャット欄へ出現させる。
   - **動画再生への非干渉**: クイズ出現時に動画の強制自動停止は行わない（視聴者は任意のタイミングで一時停止または視聴継続したまま回答できる）。
@@ -113,18 +175,24 @@
 
 ---
 
-## 4. アシスト画面 コンポーネント構成案 (`inference_system/frontend/app/`)
+## 4. アシスト画面 コンポーネント構成案 (`inference_system/frontend/`)
 
 ```text
-inference_system/frontend/app/
-├── api/
-│   └── summarize/route.ts              # Claude API 呼び出し用 Next.js API Route
-├── data/                               # 講義動画ごとのセクション・文字起こし・4択クイズ JSON
-└── components/
-    └── assist/
-        ├── AssistWorkspace.tsx         # アシスト画面メインレイアウト (動画 + チャット + カメラ小窓)
-        ├── VideoLecturePlayer.tsx      # 講義動画プレイヤー (再生トリガーでキャリブレーション連動)
-        ├── AssistChatPanel.tsx         # チャット型パネル (文字起こし順次表示 / 4択クイズ / 要約結果)
-        ├── RefreshSuggestionBanner.tsx # リフレッシュ提案通知バナー & 休憩タイマーモーダル
-        └── SessionSummaryView.tsx      # 動画終了後の集中度(%) SVGグラフ & 一言メッセージ表示
+inference_system/frontend/
+├── public/
+│   └── cnn.mp4                             # 静的配信用講義動画 (data_collect_eval/public/cnn.mp4 をコピー)
+└── app/
+    ├── types.ts                            # 共通型 + 講義文字起こし・4択クイズ JSON 型定義を追加
+    ├── api/
+    │   └── summarize/route.ts              # Claude API 呼び出し用 Next.js API Route
+    ├── data/
+    │   ├── cnn_transcript.json             # 時刻区切り・文字起こし用 JSON (LectureTranscriptData)
+    │   └── cnn_quizzes.json                # 4択クイズ/解説用 JSON (LectureQuizData)
+    └── components/
+        └── assist/
+            ├── AssistWorkspace.tsx         # アシスト画面メインレイアウト (動画 + チャット + カメラ小窓)
+            ├── VideoLecturePlayer.tsx      # 講義動画プレイヤー (再生トリガーでキャリブレーション連動)
+            ├── AssistChatPanel.tsx         # チャット型パネル (4択クイズ・解説 / Claude 要約結果)
+            ├── RefreshSuggestionBanner.tsx # リフレッシュ提案通知バナー & 休憩タイマーモーダル
+            └── SessionSummaryView.tsx      # 動画終了後の集中度(%) SVGグラフ & 一言メッセージ表示
 ```
