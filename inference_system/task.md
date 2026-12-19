@@ -1,52 +1,20 @@
 # リアルタイム集中度推論システム タスク・検討事項 (`inference_system/task.md`)
 
-本ドキュメントは、[`requirement.md`](./requirement.md) および [`design.md`](./design.md) に基づく実装前の決定事項（Open Questions）と実装タスクを管理する。
+本ドキュメントは、[`ARCHITECTURE.md`](./ARCHITECTURE.md) および [`docs/`](./docs/) 配下の詳細仕様ドキュメントに基づく実装前の未決定事項（Open Questions）と実装タスクを管理する。
+
+> [!NOTE]
+> 過去に確定したダッシュボード（開発者モード）・前処理・推論基盤の決定事項は、すべて [`ARCHITECTURE.md`](./ARCHITECTURE.md) および [`docs/`](./docs/) 配下の要件・設計ドキュメントへ統合済み。
 
 ---
 
-## 1. 設計フェーズに向けた確認・決定事項（Open Questions）
+## 1. 今後決定・確認が必要な事項（未決定事項）
 
-### 1.1 新たに確定した UI / 運用仕様（`design.md`・`frontend/` 関連）
-1. **【決定済み】対象端末と2カラム固定レイアウト（`design.md` 改定版）**:
-   - PCデスクトップ専用（モバイル・タブレット非想定）の左右2カラム固定構成（`50% : 50%`、`lg:col-span-6`）とし、シンプルモードや表示モード切替は設けない。
-   - **左カラム**: 上段にカメラ画面＆操作バー、下段に **集中度スコアの時系列グラフ**（`ConcentrationChart`）。
-   - **右カラム（縦3段）**: 上から **① EAR（`EarChart`: 単一Y軸・`1.0`基準線）**、**② 眼球回転角・頭部回転角（`HeadGazeChart`: `deg`単一Y軸・`0°`基準線・頭部=実線/視線=破線で区別）**、**③ 心拍数 BPM（`HeartRateChart`）**。
-2. **【決定済み】カメラ映像上の顔検出フィードバック**:
-   - 映像上への顔バウンディング枠・ランドマーク点の描画（Canvasオーバーレイ）は行わず、クリーンな生映像＋左上の `25 FPS` / `顔認識 OK・未検出` HUDバッジ＋顔未検出時オーバーレイで表現する。
-3. **【決定済み】カメラ起動・停止・再開フローと未保存 CSV 誤消去防止**:
-   - カメラ画面下の操作バーから `[ カメラ起動・測定開始 ]` で開始し、計測中の `[ 停止 ]` 押下時はカメラを停止しつつ WebSocket・リングバッファ・Welford・EMA 状態を最大5分間保持する。
-   - 停止後の画面には **`[ 再開 ]`**（5分以内なら状態保持で継続）と **`[ カメラ起動・測定開始 ]`**（新規セッション開始）の2ボタンを配置し、未保存の検証ログが残っている状態で新規開始を押した場合は確認ダイアログ（「前回データを自動保存して新規開始しますか？」）を表示して誤消去を防止する。
-4. **【決定済み】グラフ技術選定・共通ツールチップ・同意画面 UX**:
-   - React 19 環境での依存競合回避と描画負荷低減のため、**外部ライブラリ非依存の自作インライン SVG チャート**（アニメーション無効、直近120秒スライディング保持）を採用し、4グラフすべてに統一のホバー数値確認ツールチップを設ける。
-   - 同意画面（`InferenceApp.tsx`）および `/api/content` は `data_collect_eval` 準拠の **縦並び2段構成（`terms.md`・`privacy.md`）** とし、双方のチェックボックス同意で進行する（ステップ表示・サーバー待機中バッジは非表示、裏でサイレント `GET /health` ウォームアップを実施）。
-   - モニター画面は `lg:h-dvh lg:overflow-hidden` と `ResizeObserver` 適応 SVG により、PC 画面サイズを問わずスクロールなしで全グラフを表示し、`ConcentrationChart` は閾値以上を緑色でハイライトする。
-
-5. **【決定済み】グラフ時間幅の固定**:
-   - 4つの時系列グラフすべての時間幅は **120秒（直近120点）固定** とし、`60秒 / 120秒` 切替 UI は設けない。
-6. **【決定済み】Vercel・Firebase 本番構成方針**:
-   - フロントエンドのホスティング先は既存の `data_collect` 用リンク（[../.vercel/repo.json](../.vercel/repo.json)）とは別に、**新規 Vercel プロジェクト**（Root Directory = `inference_system/frontend`）を作成して運用する。
-   - 本番環境の Firebase Auth（匿名認証・合言葉設定）は **既存の `data_collect` 用 Firebase プロジェクトを共用** し、認証設定を揃える。
-7. **【決定済み】停止後の再測定時セッションリセット & CSV 自動ダウンロード仕様**:
-   - `停止` 後に再度「カメラ起動・測定開始」を押下した際、未保存の検証ログ（`verificationLogs`）が存在する場合は「前回データを自動保存して新規開始しますか？」の確認ダイアログを表示し、**OK 時にリセット直前で CSV を自動ダウンロード（停止／一時停止区間はカットしてアクティブ測定データのみ出力）**したうえで、前回セッションの `chartHistory` と `verificationLogs` をリセットして新規測定を開始する（停止中の手動 CSV エクスポートも維持）。
-8. **【決定済み】Phase 4 UI 改修における仕様・デザイン参照分担（Figma 反映済み）**:
-   - 機能面・項目仕様は [`design.md`](./design.md)・[`requirement.md`](./requirement.md) に準拠し、UI レイアウト・カラー・シグナル品質表示・注意事項等のデザイン面は共有 Figma（`kIOZkHpJ8RwWaQkSGlzoQx`, `node-id=5-27`）を反映済み。
-9. **【決定済み】顔未検出スキップ許容閾値（`max_nan_ratio`）**:
-   - 現行実装（[`backend/config.yaml`](./backend/config.yaml)）の `max_nan_ratio: 0.1`（欠損10%超＝顔検出率90%未満で `LOW_FACE_DETECTION_RATE` 警告・推論スキップ）を基準とする。
-10. **【決定済み】推論コンテナ依存パッケージ管理方針**:
-   - 推論専用 [`backend/requirements.txt`](./backend/requirements.txt)（ランタイムで必須の `pandas` 追記を含む）を Dockerfile のインストール基準とし、`pyproject.toml` / `uv.lock` との混在を解消する。
-11. **【決定済み】Figma 照合に伴う追加仕様確定（UI・信号品質・時間軸）**:
-   - **再キャリブレーションボタン**: **不要**（計測開始時の5秒正面キャリブレーションのみとし、計測中の再キャリブレーションボタンは設けない）。
-   - **rPPG 信号品質（SNR）**: バックエンド（[`preprocessor.py`](./backend/app/preprocessor.py) で算出済みの `snr_db`）から推論結果（`details.snr_db`）として値を返却し、ヘッダーの「rPPG 信号品質」表示に対応する。UI 判定閾値は **良好 `>= 3.0 dB` / 注意 `0.0 〜 3.0 dB` / 不良 `< 0.0 dB`**（`-99.0` または `null` は待機／算出不可）とし、**検証ログ CSV への `snr_db` カラム追加は不要**（現行 16 カラム固定を維持）。
-   - **映像プレビュー**: 左カラム上段は講義動画プレイヤーを併設せず、**Webカメラ映像プレビューのまま**とする。
-   - **グラフ X 軸**: 停止・一時停止区間を除外した**アクティブ経過時間（`MM:SS`）**を表示する。
-12. **【決定済み】Phase 5 結合確認およびクラウドビルド・検証方針**:
-   - 最初にローカル環境で `uvicorn`（既存 `.venv` をそのまま利用）＋ `npm run dev` を実行して実機結合確認を行った後、ローカルでの Docker コンテナビルドは行わず **Google Cloud Build（`gcloud builds submit`）＋ Cloud Run** 上でコンテナビルド・本番同等検証を実施する。
-
-### 1.2 今後決定・確認が必要な事項（未決定事項）
-1. **【未決定】Cloud Run 本番デプロイ先インフラ情報（GCP プロジェクト ID・リージョン）**:
-   - Cloud Run デプロイ先の **GCP プロジェクト ID・リージョン（例: `asia-northeast1`）** が未確定（現時点ではローカル開発段階であり、Cloud Run / Vercel デプロイは未実施）。
-2. **【未決定】本番用環境変数・シークレットの準備（デプロイ時確認）**:
-   - 共用する `data_collect` Firebase プロジェクトの環境変数・サービスアカウント、`EXPERIMENT_PASSWORD`、本番 WebSocket URL、および `ALLOWED_ORIGINS`（新規 Vercel 本番ドメイン・プレビューURL許容方針）の設定（`INFERENCE_REQUIRE_AUTH=false` 等の開発用バイパスはローカル開発のみとし本番では無効化する運用確認を含む）。
+1. **【決定済み → [`docs/frontend-assist.md`](./docs/frontend-assist.md) 反映済み】講義動画コンテンツ・静的配信方式・JSON 型仕様**:
+   - 講義動画は [`data_collect_eval/public/cnn.mp4`](../data_collect_eval/public/cnn.mp4) を流用した **`cnn.mp4` 1本固定**（複数動画切り替えなし）とし、`inference_system/frontend/public/cnn.mp4` へコピーして **静的配信（`/cnn.mp4`）** する。
+   - JSON は `sectionId` で紐付けた 2ファイル分離構成（`frontend/app/data/cnn_transcript.json`：時刻区切り・文字起こし、`frontend/app/data/cnn_quizzes.json`：4択クイズ/解説）とし、TypeScript から直接 `import` する。`frontend/app/types.ts` へ追加する型定義（`TranscriptSegment`, `LectureSection`, `LectureTranscriptData`, `QuizChoices`, `QuizChoiceIndex`, `LectureQuizItem`, `LectureQuizData`）も [`docs/frontend-assist.md`](./docs/frontend-assist.md) 2節にて確定済み（残作業：Phase 5.3 での動画コピー・型追加・JSON 本体作成）。
+2. **【未決定】Cloud Run 本番デプロイ先インフラ情報 & 本番用環境変数・シークレットの準備**:
+   - Cloud Run デプロイ先の **GCP プロジェクト ID・リージョン（例: `asia-northeast1`）** が未確定。
+   - 共用する `data_collect` Firebase プロジェクトの環境変数・サービスアカウント、`EXPERIMENT_PASSWORD`、本番 WebSocket URL、`ALLOWED_ORIGINS`（新規 Vercel 本番ドメイン・プレビューURL許容方針）、および新規の **`ANTHROPIC_API_KEY` / `CLAUDE_MODEL_ID`（Vercel 環境変数）** の設定（`INFERENCE_REQUIRE_AUTH=false` 等の開発用バイパスはローカル開発のみとし本番では無効化する運用確認を含む）。
 
 ---
 
@@ -72,23 +40,48 @@
 - [x] カメラ OFF 時の `pause` / 再 ON 時の `resume` 制御（バッファ・EMA・Welford 統計量保持、`paused_at` / `total_paused_ms` による累積一時停止時間管理）、および 5分間（300秒）無再開時の自動 WebSocket 切断タイムアウト処理を実装する。
 - [x] `prediction` メッセージ（[`schemas.py`](./backend/app/schemas.py)・[`session.py`](./backend/app/session.py)）の `details` に `preprocessor.py` 算出済みの rPPG SNR 値（`snr_db`）を追加して返却する。
 
-### Phase 4: フロントエンドの構築（`inference_system/frontend`）
+### Phase 4: フロントエンド基盤・ダッシュボード（開発者モード）の構築（`inference_system/frontend`）
 - [x] `data_collect` をベースに、QRコード読み取り（`html5-qrcode`）・パスワード認証画面および `/api/content` 検証 API Route を実装する（QR用カメラと MediaPipe 用カメラの競合回避・完全解放に注意）。
 - [x] 利用規約・プライバシーポリシー表示・同意取得フロー（`terms.md`, `privacy.md`）を実装し、**同意画面表示タイミングでバックエンド `GET /health` へ事前ウォームアップリクエストを送信**する。
 - [x] Firebase Auth 匿名認証・MediaPipe 抽出・5秒キャリブレーション・5フレームマイクロバッチ WebSocket 送受信・集中度スコア/BPM/視覚特徴量のリアルタイム表示 UI（初版）を実装する。
-- [x] `design.md` 改定仕様へフロントエンドを追従改修する（シンプルモードおよび切替トグルの完全削除、`ConcentrationChart` の左下配置への移動、`VisualFeaturesChart` の `EarChart`（比率・`1.0` 基準線）と `HeadGazeChart`（`deg`・`0°` 基準線）への分離）。
+- [x] ダッシュボード仕様へフロントエンドを追従改修する（シンプルモードおよび切替トグルの完全削除、`ConcentrationChart` の左下配置への移動、`EarChart`（比率・`1.0` 基準線）・`GazeChart`（`deg`・`0°` 基準線）・`HeadPoseChart`（`deg`・`0°` 基準線）・`HeartRateChart` の右カラム縦4段構成）。
 - [x] カメラ ON/OFF 切り替えボタン（WebSocket 維持での `pause` / `resume` 制御、5分経過時切断対応）および検証モード（推論ログ一時保持・手動ボタンのみによる **CSV 固定** ローカルエクスポート、切断後も履歴保持）を実装する（カメラ起動・停止・一時停止/再生コントロールはカメラ画面下へ配置）。
 - [x] 認証・同意画面・キャリブレーション・1画面収容・集中ゾーン着色の UI/UX 改修を反映する（認証画面のアプリバッジ／ステップ表示削除、QR 読み取り後の全 `MediaStreamTrack` 完全解放と再起動待機、`terms.md`/`privacy.md` 縦並び同意画面＆サーバー状態表示削除、`data_collect_eval` 準拠キャリブレーション表示、`lg:h-dvh`＋`ResizeObserver` によるスクロール不要レイアウト、`ConcentrationChart` 閾値超過ゾーンの緑ハイライト）。
 - [x] バックエンドから返却される `details.snr_db` をフロントエンド（`types.ts`, `HeaderBar.tsx`）で受信し、ヘッダー「rPPG 信号品質」表示に反映する（良好 `>= 3.0 dB` / 注意 `0.0 〜 3.0 dB` / 不良 `< 0.0 dB` / `-99.0`・`null` は待機表示。CSV カラム追加は行わない。心拍数グラフ表示は `45〜150 BPM` の範囲内であれば SNR に関わらず描画し、範囲外のみ `--.-`／ギャップ表示とする）。
 
-### Phase 5: ローカル結合確認・コンテナ軽量化 & クラウド検証・デプロイ
+### Phase 5: アシスト画面・Decision Maker・開始フロー統一の実装
 
-#### Phase 5 実施前の確認・決定事項
+#### 5.1 バックエンド 3層独立リファクタリング & Decision Maker・WS拡張（`inference_system/backend`）
+- [x] [`backend/app/`](./backend/app/) を **API通信・調整層（`api/`）・前処理/推論層（`inference/`）・Decision Maker層（`decision/`）** の3サブパッケージへ分離し、既存の `session.py` / `preprocessor.py` / `predictor.py` / `schemas.py` は再エクスポート互換を維持する（[`docs/backend-inference.md`](./docs/backend-inference.md) 0節の非干渉原則に準拠）。
+- [x] [`schemas.py`](./backend/app/schemas.py)（`api/schemas.py`）に C→S `finish_session`、S→C `refresh_suggestion` / `session_summary` メッセージ型定義、および読み取り専用 DTO（`PredictionResult` / `SessionContext` / `DecisionResult`）の型定義を追加する（[`docs/websocket-api.md`](./docs/websocket-api.md) 準拠）。
+- [x] [`config.yaml`](./backend/config.yaml) を `auth` / `inference` / `decision_maker` の独立セクション構成に整理し、`preprocess_workers: 0`（`asyncio.to_thread` ＋ セッション単位排他優先）への変更と Decision Maker 設定項目（`eval_interval_sec: 30`, `warmup_grace_sec: 90`, `low_focus_ratio_threshold: 0.70`, `ear_ratio < 0.85`, 視線/頭部閾値, `dm_score_threshold: 0.60`, `cooldown_sec: 300`, `recommended_break_sec: 180`, 終了時5カテゴリ候補メッセージ群）を追加する。
+- [x] `backend/app/decision/decision_maker.py` を新規実装し、`inference/` 内部へ一切依存せず、かつ「前回介入時刻・クールダウン状態」等の隠れ状態を持たない**純粋な入出力（ステートレス）**として、`PredictionResult` + `SessionContext` から二段構え（前段ルール集計＋英語理由・スコア `>= 0.60` 採択）によるリフレッシュ提案判定、および優先順位付きの終了時5カテゴリ候補メッセージ選択を行うロジックを組み込む。
+- [x] `backend/app/api/coordinator.py`（薄いセッション調整役）および `routes.py` / [`main.py`](./backend/app/main.py) を実装し、`asyncio.to_thread` ＋ セッション単位排他制御による推論実行、経過時間・介入履歴・クールダウン状態の保持＆ `SessionContext` 組み立て、`try-except` による例外隔離のもとでの Decision Maker 連携（`finish_session` 受信・定期評価）を実装し、`backend/tests/test_decision_maker.py`（時系列境界ケースの単体テスト）および WS 結合テストを追加する。
+
+#### 5.2 フロントエンド 統合ナビゲーション & 開始フロー統一（`inference_system/frontend`）
+- [x] `HeaderBar.tsx` / `InferenceApp.tsx` 等を拡張し、同意後に **「アシスト」画面** と **「ダッシュボード（開発者モード）」画面** を WebSocket・カメラ・履歴を維持したまま切り替えられる上部タブ構成を実装する（アシスト画面完成時にデフォルト画面を「アシスト」へ切り替える）。
+- [x] `useInferenceSession.ts` / `CameraPreview.tsx` 等を更新し、両モード共通で **「カメラ起動 → 待機状態（`CameraReady`：顔位置確認）→ 動画再生（アシスト）／測定開始（開発者モード）押下で 5秒キャリブレーション → 推論（＋動画再生）開始」** の状態遷移へ統一する（[`docs/frontend-core.md`](./docs/frontend-core.md) の `<video>` `AbortError` 再発防止ルールを厳守）。
+- [x] `types.ts` / `useInferenceSession.ts` に `refresh_suggestion` / `session_summary` 受信および `finish_session` 送信ハンドリングを実装する。
+
+#### 5.3 アシスト画面・各学習支援機能の実装（`inference_system/frontend`）
+- [x] [`data_collect_eval/public/cnn.mp4`](../data_collect_eval/public/cnn.mp4) を `frontend/public/cnn.mp4` へコピーし、静的配信（`/cnn.mp4`）を配置する。
+- [x] [`frontend/app/types.ts`](./frontend/app/types.ts) に [`docs/frontend-assist.md`](./docs/frontend-assist.md) 2節で定義した時刻区切り・文字起こし用型（`TranscriptSegment`, `LectureSection`, `LectureTranscriptData`）および 4択クイズ/解説用型（`QuizChoices`, `QuizChoiceIndex`, `LectureQuizItem`, `LectureQuizData`）を追加する。
+- [x] `frontend/app/data/cnn_transcript.json`（時刻区切り・文字起こし）および `frontend/app/data/cnn_quizzes.json`（4択クイズ/解説）を作成・配置する（TS から直接 `import`）。
+- [x] `frontend/app/api/summarize/route.ts`（Next.js API Route）を実装し、`CLAUDE_MODEL_ID`（デフォルト `claude-haiku-4-5-20251001`）で `0:00 〜 currentTime` までの文字起こし（`12,000文字` 上限・前後分割抽出）を約 250〜350文字固定構造で要約するエンドポイント（`x-experiment-password` ＋ Firebase `Authorization: Bearer <ID_TOKEN>` 検証、最小15秒間隔・セッション10回/1時間20回レート制限、429応答付き）を構築する。
+- [x] `AssistWorkspace.tsx`・`VideoLecturePlayer.tsx`（左メイン動画プレイヤー・カメラ小窓プレビュー・再生トリガーでのキャリブレーション連動）を実装する。
+- [x] `AssistChatPanel.tsx` を実装し、再生時刻に連動した文字起こし順次表示、セクション完了時／ボタン押下時の 4択クイズカード出題＆即時正誤・解説表示、Claude 要約ボタン（30秒クールダウンタイマー付き）＆要約結果表示を組み込む。
+- [x] `RefreshSuggestionBanner.tsx` を実装し、`refresh_suggestion` 受信時の事前選択 UI（「リフレッシュ期間に入りますか？」で誤推定防止）および「休憩する」選択時の動画一時停止＋`pause` 送信・3分間（180秒）カウントダウンタイマー＋固定メッセージ休憩画面・`resume` 再開連携を構築する。
+- [x] `SessionSummaryView.tsx` を実装し、動画再生終了時にフロントエンドの既存メモリ履歴（`verificationLogs`）から縦軸 `%`（`0% 〜 100%`）の集中度グラフ（インライン SVG）および「復習タイムスタンプ一覧」を描画し、Cloud Run から返却された Decision Maker の一言メッセージと共に表示する。
+
+### Phase 6: ローカル結合確認・コンテナ軽量化 & クラウド検証・デプロイ
+
+#### Phase 6 実施前の確認・決定事項
 - [x] Vercel デプロイ構成の確認：既存の `data_collect` プロジェクト（[../.vercel/repo.json](../.vercel/repo.json)）とは別に、新規 Vercel プロジェクト（Root Directory = `inference_system/frontend`）を作成する運用で確定。
-- [ ] インフラ環境情報・認証設定の確認：共用する `data_collect` Firebase プロジェクトの環境変数・サービスアカウント、および Cloud Run 用の GCP プロジェクト ID・リージョン（例: `asia-northeast1`）を確定・準備する（デプロイ実施時に `.env.local` / Vercel Env / Cloud Run Env へ設定）。
+- [ ] インフラ環境情報・認証設定・シークレットの確認：共用する `data_collect` Firebase プロジェクトの環境変数・サービスアカウント、`EXPERIMENT_PASSWORD`、`ALLOWED_ORIGINS`、`ANTHROPIC_API_KEY` / `CLAUDE_MODEL_ID`（Vercel）、および Cloud Run 用の GCP プロジェクト ID・リージョン（例: `asia-northeast1`）を確定・準備する（デプロイ実施時に `.env.local` / Vercel Env / Cloud Run Env へ設定）。
 
 #### 実装・デプロイタスク
-- [ ] ローカル環境で `uvicorn`（既存 `.venv`）＋ `npm run dev` を起動し、カメラ連携・キャリブレーション・リアルタイム推論・停止/再開・CSV 出力の End-to-End 動作を確認する。
-- [ ] 推論専用 `backend/requirements.txt` へ不足している `pandas` を追記し、推論専用 `Dockerfile`（依存 → 固定モデル → アプリコードの `COPY` 順、重い学習・可視化ライブラリおよび PyTorch 除外、`onnxruntime` 搭載）と `.dockerignore` / `.gcloudignore`（`learning/models/15s/production_p7a/` を含める設定）を整備する。
+- [x] 推論専用 [`backend/requirements.txt`](./backend/requirements.txt) へランタイム必須の `pandas` を追記する（追記済み確認）。
+- [ ] ローカル環境で `uvicorn`（既存 `.venv`）＋ `npm run dev` を起動し、開発者モード（ダッシュボード）およびアシスト画面の双方でカメラ連携・キャリブレーション・リアルタイム推論・Claude 要約・4択クイズ・Decision Maker リフレッシュ提案・終了サマリー・CSV 出力の End-to-End 動作を確認する。
+- [ ] 推論専用 `backend/Dockerfile`（依存 → 固定モデル → アプリコードの `COPY` 順、重い学習・可視化ライブラリおよび PyTorch 除外、`onnxruntime` 搭載）と `.dockerignore` / `.gcloudignore`（`learning/models/15s/production_p7a/` を含める設定）を整備する。
 - [ ] Google Cloud Build（`gcloud builds submit`）でイメージをビルドして Artifact Registry へプッシュし、Google Cloud Run へデプロイする（通常 `min-instances=0` / デモ・実験時のみ `1`、タイムアウト `3600s`、メモリ `2〜4GiB`、CPU `2 vCPU` 以上、Firebase サービスアカウント環境変数設定）。
 - [ ] Cloud Run 上での End-to-End 接続・コールドスタート・推論レイテンシ（500ms 以内）を検証し、フロントエンドを Vercel へデプロイして本番疎通確認を行う。

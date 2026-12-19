@@ -32,7 +32,7 @@ export default function HeartRateChart({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const { width, height } = useContainerSize(containerRef, {
     width: 540,
-    height: 120,
+    height: 96,
   });
 
   const innerW = Math.max(10, width - PAD.left - PAD.right);
@@ -82,7 +82,7 @@ export default function HeartRateChart({
   const shownBpm = hoveredPoint ? hoveredPoint.bpm : latestBpm;
 
   return (
-    <div className="h-full min-h-0 bg-[#FFFFFF] border border-[#E2E8F0] rounded-[8px] px-3.5 py-2.5 flex flex-col gap-1 overflow-hidden text-[#0F172A]">
+    <div className="h-full min-h-0 bg-[#FFFFFF] border border-[#E4E2DC] rounded-[4px] px-3.5 py-2 flex flex-col gap-1 overflow-hidden text-[#18181B]">
       <div className="shrink-0 flex items-center justify-between gap-2">
         <div className="flex items-baseline gap-2">
           <h3 className="text-[13px] font-semibold text-[#0F172A]">心拍数</h3>
@@ -101,7 +101,7 @@ export default function HeartRateChart({
         </div>
       </div>
 
-      <div ref={containerRef} className="relative flex-1 min-h-[82px] w-full">
+      <div ref={containerRef} className="relative flex-1 min-h-[60px] w-full">
         <svg
           width="100%"
           height="100%"

@@ -90,23 +90,17 @@ export default function ConcentrationChart({
   const aboveFillId = `conc-above-fill-${uid}`;
 
   return (
-    <div className="h-full min-h-0 bg-[#FFFFFF] border border-[#E2E8F0] rounded-[8px] px-3.5 py-2 flex flex-col gap-1 overflow-hidden text-[#0F172A]">
+    <div className="h-full min-h-0 bg-[#FFFFFF] border border-[#E4E2DC] rounded-[4px] px-3 py-1.5 flex flex-col gap-1 overflow-hidden text-[#18181B]">
       <div className="shrink-0 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
           <h3 className="text-[13px] font-semibold text-[#0F172A]">
             集中度スコアの時系列グラフ
           </h3>
-          <span className="text-[10px] text-[#64748B] font-mono tabular-nums">
+          <span className="text-[11px] text-[#57534E] font-mono tabular-nums">
             直近120秒 / 閾値 {threshold.toFixed(4)}
           </span>
           {displayedPoint && (
-            <span
-              className={`px-1.5 py-0.5 rounded-[4px] text-[10px] font-medium ${
-                displayedPoint.inference_mode === "full_fusion"
-                  ? "bg-[#ECFDF5] text-[#047857]"
-                  : "bg-[#FFFBEB] text-[#B45309]"
-              }`}
-            >
+            <span className="text-[11px] font-medium text-slate-500 whitespace-nowrap">
               {displayedPoint.inference_mode === "full_fusion"
                 ? "Full Fusion"
                 : "Visual Only"}
@@ -114,29 +108,29 @@ export default function ConcentrationChart({
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2.5">
           <span
-            className={`text-[24px] leading-none font-bold font-mono tabular-nums ${
-              score === null ? "text-[#94A3B8]" : "text-[#0F172A]"
+            className={`text-[20px] leading-none font-bold font-mono tabular-nums ${
+              score === null ? "text-[#57534E]" : "text-[#18181B]"
             }`}
           >
             {score !== null ? score.toFixed(3) : "-.---"}
           </span>
           {(latestPrediction || hoveredPoint) && (
-            <span
-              className={`px-2 py-0.5 rounded-[6px] text-[11px] font-medium ${
-                isConc
-                  ? "bg-[#ECFDF5] text-[#047857]"
-                  : "bg-[#F1F5F9] text-[#475569]"
-              }`}
-            >
+            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 whitespace-nowrap">
+              <span
+                className={`w-[6px] h-[6px] rounded-full ${
+                  isConc ? "bg-emerald-500" : "bg-slate-400"
+                }`}
+                aria-hidden="true"
+              />
               {isConc ? "集中" : "非集中"}
             </span>
           )}
         </div>
       </div>
 
-      <div ref={containerRef} className="relative flex-1 min-h-[82px] w-full">
+      <div ref={containerRef} className="relative flex-1 min-h-[68px] w-full">
         <svg
           width="100%"
           height="100%"
@@ -340,20 +334,20 @@ export default function ConcentrationChart({
               <span
                 className={
                   hoveredPoint.is_concentrated
-                    ? "text-[#047857]"
-                    : "text-[#0F172A]"
+                    ? "text-emerald-700"
+                    : "text-slate-900"
                 }
               >
-                {hoveredPoint.concentration_score.toFixed(3)} (
-                {hoveredPoint.is_concentrated ? "集中" : "非集中"})
+                {hoveredPoint.concentration_score.toFixed(3)}{" "}
+                {hoveredPoint.is_concentrated ? "集中" : "非集中"}
               </span>
             </div>
-            <div className="text-[9px] text-[#64748B] mt-0.5">
-              Vis: {hoveredPoint.visual_score.toFixed(3)} | Vit:{" "}
+            <div className="text-[9px] text-slate-500 mt-0.5">
+              Vis {hoveredPoint.visual_score.toFixed(3)} / Vit{" "}
               {hoveredPoint.vital_score !== null
                 ? hoveredPoint.vital_score.toFixed(3)
                 : "---"}{" "}
-              | 有効 {(hoveredPoint.valid_frame_ratio * 100).toFixed(0)}%
+              / 有効 {(hoveredPoint.valid_frame_ratio * 100).toFixed(0)}%
             </div>
           </div>
         )}
@@ -368,16 +362,19 @@ export default function ConcentrationChart({
       </div>
 
       {latestPrediction && (
-        <div className="shrink-0 flex flex-wrap items-center justify-between text-[10px] text-[#64748B] font-mono tabular-nums border-t border-[#E2E8F0] pt-1">
-          <span>Visual: {latestPrediction.details.visual_score.toFixed(3)}</span>
+        <div className="shrink-0 flex flex-wrap items-center justify-between text-[10px] text-[#57534E] font-mono tabular-nums border-t border-[#E4E2DC] pt-1">
           <span>
-            Vital:{" "}
-            {latestPrediction.details.vital_score !== null
-              ? latestPrediction.details.vital_score.toFixed(3)
-              : "Warmup (<45s)"}
+            <span className="text-[#57534E] mr-1">Visual</span>
+            {latestPrediction.details.visual_score.toFixed(3)}
           </span>
           <span>
-            有効フレーム率:{" "}
+            <span className="text-[#57534E] mr-1">Vital</span>
+            {latestPrediction.details.vital_score !== null
+              ? latestPrediction.details.vital_score.toFixed(3)
+              : "待機"}
+          </span>
+          <span>
+            <span className="text-[#57534E] mr-1">有効フレーム率</span>
             {(latestPrediction.details.valid_frame_ratio * 100).toFixed(0)}%
           </span>
         </div>

@@ -444,3 +444,75 @@ def test_snake_case_websocket_schema_compatibility() -> None:
     np.testing.assert_allclose(res_snake.visual_window, res_camel.visual_window, rtol=1e-6, atol=1e-6)
     np.testing.assert_allclose(res_snake.visual_stats_16d, res_camel.visual_stats_16d, rtol=1e-6, atol=1e-6)
     assert res_snake.bpm_base_mean == pytest.approx(res_camel.bpm_base_mean, rel=1e-6, abs=1e-6)
+
+
+def test_large_time_gap_in_tail_slice_does_not_crash_pchip() -> None:
+    """Verify >22s gap leaving only 1 frame in the tail slice skips safely without Pchip ValueError."""
+    frames, mean_lm = _generate_synthetic_frames(duration_sec=10.0, fps=25.0, drop_indices=())
+    # Append a single isolated frame 30s later so active_duration (~40s) > 22s,
+    # while the tail 22s slice contains only 1 timestamp.
+    last = _clone_dict(frames[-1])
+    last["time"] = float(last["time"] + 30.0)
+    last["clientEpochMs"] = float(last["clientEpochMs"] + 30_000.0)
+    last["clientPerfMs"] = float(last["clientPerfMs"] + 30_000.0)
+    frames.append(last)
+
+    preprocessor = RealtimePreprocessor(PreprocessConfig())
+    res = preprocessor.process_frames(frames, mean_landmarks=mean_lm)
+    assert res.ready_visual is False
+    assert res.warning_code == "LOW_FACE_DETECTION_RATE"
+
+
+def test_resamplers_handle_single_element_safely() -> None:
+    """Verify lm/rgb resamplers return empty DataFrame instead of raising ValueError on <2 timestamps."""
+    from resampling.rgb_resampler import resample_rgb_dataframe
+
+    df_one = pd.DataFrame([{"time": 10.0, "lm_4_x": 0.5, "rppg_bothCheeks_g": 120.0}])
+    assert resample_lm_dataframe(df_one, target_fps=50.0).empty
+    assert resample_rgb_dataframe(df_one, target_fps=50.0).empty
+
+    df_dup = pd.DataFrame(
+        [
+            {"time": 10.0, "lm_4_x": 0.5, "rppg_bothCheeks_g": 120.0},
+            {"time": 10.0, "lm_4_x": 0.6, "rppg_bothCheeks_g": 121.0},
+        ]
+    )
+    assert resample_lm_dataframe(df_dup, target_fps=50.0).empty
+    assert resample_rgb_dataframe(df_dup, target_fps=50.0).empty
+
+
+def test_production_fast_path_matches_debug_path_and_guards_centroid_only() -> None:
+    """Verify M-4 production path (return_debug_df=False) matches debug path, and M-8 centroid-only guard."""
+    frames, mean_lm = _generate_synthetic_frames(duration_sec=50.0, fps=25.0)
+    preprocessor = RealtimePreprocessor(PreprocessConfig())
+    res_prod = preprocessor.process_frames(
+        frames=frames, mean_landmarks=mean_lm, return_debug_df=False
+    )
+    res_debug = preprocessor.process_frames(
+        frames=frames, mean_landmarks=mean_lm, return_debug_df=True
+    )
+    assert res_prod.ready_visual is True
+    assert res_prod.ready_vital_hrv is True
+    assert res_prod.visual_window is not None and res_debug.visual_window is not None
+    np.testing.assert_allclose(
+        res_prod.visual_window, res_debug.visual_window, rtol=1e-4, atol=1e-4
+    )
+    assert res_prod.visual_stats_16d is not None and res_debug.visual_stats_16d is not None
+    np.testing.assert_allclose(
+        res_prod.visual_stats_16d, res_debug.visual_stats_16d, rtol=1e-4, atol=1e-4
+    )
+
+    # M-8: Frames containing only landmark_centroid (no lm_* keys) must return warning, not KeyError
+    centroid_only = [
+        {
+            "time": i * 0.04,
+            "clientEpochMs": 1_732_600_000_000.0 + i * 40.0,
+            "landmarkCentroid": {"x": 30.0, "y": 40.0, "z": 30.0},
+            "landmarks": None,
+            "rppg": None,
+        }
+        for i in range(400)
+    ]
+    res_centroid = preprocessor.process_frames(centroid_only, mean_landmarks=mean_lm)
+    assert res_centroid.ready_visual is False
+    assert res_centroid.warning_code == "LOW_FACE_DETECTION_RATE"

@@ -27,7 +27,7 @@ export function useContainerSize(
     const update = () => {
       const rect = el.getBoundingClientRect();
       const nextW = Math.max(220, Math.floor(rect.width));
-      const nextH = Math.max(76, Math.floor(rect.height));
+      const nextH = Math.max(56, Math.floor(rect.height));
       setSize((prev) =>
         prev.width === nextW && prev.height === nextH
           ? prev

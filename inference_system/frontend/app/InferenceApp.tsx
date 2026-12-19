@@ -9,34 +9,36 @@
 import React, { useEffect, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import type { Components } from "react-markdown";
-import MonitoringDashboard from "./components/MonitoringDashboard";
+import InferenceWorkspace from "./components/InferenceWorkspace";
 import { getBackendHttpUrl } from "./lib/backendUrls";
 
 const mdComponents: Components = {
   h1: ({ children }) => (
-    <h1 className="text-xl font-semibold mt-4 mb-2 text-[#0F172A]">{children}</h1>
+    <h1 className="font-display text-lg font-bold mt-4 mb-2 text-[#18181B]">
+      {children}
+    </h1>
   ),
   h2: ({ children }) => (
-    <h2 className="text-base font-semibold mt-3 mb-1.5 text-[#0F172A]">{children}</h2>
+    <h2 className="text-sm font-semibold mt-3 mb-1.5 text-[#18181B]">
+      {children}
+    </h2>
   ),
   h3: ({ children }) => (
-    <h3 className="text-sm font-semibold mt-2.5 mb-1 text-[#0F172A]">{children}</h3>
+    <h3 className="text-sm font-semibold mt-2.5 mb-1 text-[#18181B]">
+      {children}
+    </h3>
   ),
   p: ({ children }) => (
-    <p className="text-sm leading-relaxed mb-2.5 text-[#475569]">{children}</p>
+    <p className="text-sm leading-relaxed mb-2.5 text-[#44403C]">{children}</p>
   ),
   li: ({ children }) => (
-    <li className="text-sm ml-5 list-disc leading-relaxed mb-1 text-[#475569]">
+    <li className="text-sm ml-5 list-disc leading-relaxed mb-1 text-[#44403C]">
       {children}
     </li>
   ),
 };
 
-interface InferenceAppProps {
-  experimentPassword: string;
-}
-
-export default function InferenceApp({ experimentPassword }: InferenceAppProps) {
+export default function InferenceApp() {
   const [agreed, setAgreed] = useState(false);
   const [termsChecked, setTermsChecked] = useState(false);
   const [privacyChecked, setPrivacyChecked] = useState(false);
@@ -50,19 +52,14 @@ export default function InferenceApp({ experimentPassword }: InferenceAppProps) 
       method: "GET",
       cache: "no-store",
     }).catch(() => {
-      // ウォームアップ失敗時はダッシュボード側の接続処理でリトライ
+      // ウォームアップ失敗時はワークスペース側の接続処理でリトライ
     });
   }, []);
 
   useEffect(() => {
-    if (!experimentPassword) return;
     let cancelled = false;
 
-    fetch("/api/content?file=all", {
-      headers: {
-        "x-experiment-password": experimentPassword,
-      },
-    })
+    fetch("/api/content?file=all", { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
       .then((d: { contents?: Record<string, string> }) => {
         if (cancelled) return;
@@ -79,81 +76,86 @@ export default function InferenceApp({ experimentPassword }: InferenceAppProps) 
     return () => {
       cancelled = true;
     };
-  }, [experimentPassword]);
+  }, []);
 
   if (agreed) {
-    return <MonitoringDashboard />;
+    return <InferenceWorkspace />;
   }
 
   return (
-    <div className="h-dvh max-h-dvh overflow-hidden flex flex-col items-center bg-[#F8FAFC] text-[#0F172A] p-4">
-      <div className="w-full max-w-3xl flex-1 min-h-0 flex flex-col gap-3">
+    <main className="h-dvh max-h-dvh overflow-hidden flex flex-col items-center bg-[#F7F6F2] text-[#18181B] p-4 sm:p-5">
+      <div className="w-full max-w-3xl flex-1 min-h-0 flex flex-col gap-3.5">
         <div className="shrink-0 text-left">
-          <h1 className="text-lg sm:text-xl font-bold text-[#0F172A] tracking-tight">
+          <h1 className="font-display text-xl sm:text-2xl font-bold text-[#18181B] tracking-tight">
             利用規約・プライバシーポリシーの確認
           </h1>
-          <p className="text-xs text-[#64748B] mt-0.5">
-            内容をご確認のうえ、両方へ同意してモニタリング画面へ進んでください。
-          </p>
         </div>
 
         <div className="flex-1 min-h-0 flex flex-col gap-3">
           {/* 1. 利用規約 */}
-          <div className="flex-1 min-h-0 bg-[#FFFFFF] border border-[#E2E8F0] rounded-[8px] p-3.5 flex flex-col gap-2">
-            <h2 className="shrink-0 text-sm sm:text-base font-semibold text-[#0F172A]">
+          <section className="flex-1 min-h-0 bg-[#FFFFFF] border border-[#E4E2DC] rounded-[4px] p-4 flex flex-col gap-2">
+            <h2 className="shrink-0 text-sm font-semibold text-[#18181B]">
               利用規約
             </h2>
-            <div className="flex-1 min-h-0 overflow-y-auto bg-[#F8FAFC] border border-[#E2E8F0] rounded-[6px] px-4 py-3">
+            <div className="flex-1 min-h-0 overflow-y-auto bg-[#F7F6F2] border border-[#E4E2DC] rounded-[4px] px-4 py-3">
               <ReactMarkdown components={mdComponents}>
                 {termsContent || "読み込み中..."}
               </ReactMarkdown>
             </div>
-            <label className="shrink-0 flex items-center gap-2.5 cursor-pointer select-none min-h-[32px]">
+            <label
+              htmlFor="agree-terms"
+              className="shrink-0 flex items-center gap-2.5 cursor-pointer select-none min-h-[36px]"
+            >
               <input
+                id="agree-terms"
                 type="checkbox"
                 checked={termsChecked}
                 onChange={(e) => setTermsChecked(e.target.checked)}
-                className="w-4 h-4 accent-[#2563EB] rounded-[4px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2563EB]"
+                className="w-4 h-4 accent-[#0F766E] rounded-[2px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0F766E]"
               />
-              <span className="text-xs sm:text-sm font-medium text-[#0F172A]">
+              <span className="text-xs sm:text-sm font-medium text-[#18181B]">
                 利用規約に同意する
               </span>
             </label>
-          </div>
+          </section>
 
           {/* 2. プライバシーポリシー */}
-          <div className="flex-1 min-h-0 bg-[#FFFFFF] border border-[#E2E8F0] rounded-[8px] p-3.5 flex flex-col gap-2">
-            <h2 className="shrink-0 text-sm sm:text-base font-semibold text-[#0F172A]">
+          <section className="flex-1 min-h-0 bg-[#FFFFFF] border border-[#E4E2DC] rounded-[4px] p-4 flex flex-col gap-2">
+            <h2 className="shrink-0 text-sm font-semibold text-[#18181B]">
               プライバシーポリシー
             </h2>
-            <div className="flex-1 min-h-0 overflow-y-auto bg-[#F8FAFC] border border-[#E2E8F0] rounded-[6px] px-4 py-3">
+            <div className="flex-1 min-h-0 overflow-y-auto bg-[#F7F6F2] border border-[#E4E2DC] rounded-[4px] px-4 py-3">
               <ReactMarkdown components={mdComponents}>
                 {privacyContent || "読み込み中..."}
               </ReactMarkdown>
             </div>
-            <label className="shrink-0 flex items-center gap-2.5 cursor-pointer select-none min-h-[32px]">
+            <label
+              htmlFor="agree-privacy"
+              className="shrink-0 flex items-center gap-2.5 cursor-pointer select-none min-h-[36px]"
+            >
               <input
+                id="agree-privacy"
                 type="checkbox"
                 checked={privacyChecked}
                 onChange={(e) => setPrivacyChecked(e.target.checked)}
-                className="w-4 h-4 accent-[#2563EB] rounded-[4px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2563EB]"
+                className="w-4 h-4 accent-[#0F766E] rounded-[2px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0F766E]"
               />
-              <span className="text-xs sm:text-sm font-medium text-[#0F172A]">
+              <span className="text-xs sm:text-sm font-medium text-[#18181B]">
                 プライバシーポリシーに同意する
               </span>
             </label>
-          </div>
+          </section>
         </div>
 
         <button
           type="button"
           onClick={() => setAgreed(true)}
           disabled={!termsChecked || !privacyChecked}
-          className="shrink-0 w-full min-h-[44px] py-2.5 sm:py-3 rounded-[8px] font-medium text-sm sm:text-base bg-[#2563EB] hover:bg-[#1D4ED8] text-white disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2563EB]"
+          className="shrink-0 w-full min-h-[44px] py-2.5 sm:py-3 rounded-[4px] font-medium text-sm sm:text-base bg-[#0F766E] hover:bg-[#115E59] text-white disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0F766E]"
         >
           同意して開始する
         </button>
       </div>
-    </div>
+    </main>
   );
 }
