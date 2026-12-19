@@ -85,6 +85,7 @@ class SessionCoordinator:
         self._last_eval_active_sec: Optional[float] = None
         self._last_suggestion_active_sec: Optional[float] = None
         self._pending_refresh_suggestion: bool = False
+        self._pending_refresh_suggested_at_sec: Optional[float] = None
         self._in_refresh_break: bool = False
         self._current_break_pre_avg: Optional[float] = None
         self._refresh_count: int = 0
@@ -104,6 +105,14 @@ class SessionCoordinator:
         return self.session.is_paused
 
     @property
+    def is_finished(self) -> bool:
+        return self.session.is_finished
+
+    @property
+    def lifecycle_epoch(self) -> int:
+        return self.session.lifecycle_epoch
+
+    @property
     def total_paused_ms(self) -> float:
         return self.session.total_paused_ms
 
@@ -118,7 +127,11 @@ class SessionCoordinator:
         return self.session.add_frames(frames)
 
     def should_run_inference(self) -> bool:
-        return self.session.should_run_inference() and not self._inference_lock.locked()
+        return (
+            not self.session.is_finished
+            and self.session.should_run_inference()
+            and not self._inference_lock.locked()
+        )
 
     def snapshot_for_step(self) -> dict[str, Any]:
         return self.session.snapshot_for_step()
@@ -126,17 +139,39 @@ class SessionCoordinator:
     def is_pause_timed_out(self) -> bool:
         return self.session.is_pause_timed_out()
 
-    def pause(self, timestamp_ms: Optional[float] = None) -> StatusMessage:
+    def pause(
+        self,
+        timestamp_ms: Optional[float] = None,
+        reason: Optional[str] = None,
+    ) -> StatusMessage:
         was_paused = self.session.is_paused
         status_msg = self.session.pause(timestamp_ms=timestamp_ms)
-        if not was_paused and self._pending_refresh_suggestion:
-            # Close out any prior recovery tracker before starting a new break
-            self._finalize_active_recovery()
-            self._in_refresh_break = True
-            self._pending_refresh_suggestion = False
-            self._current_break_pre_avg = self._compute_recent_avg_score(
-                window_sec=self.decision_maker.config.recovery_window_sec
+        if not was_paused:
+            latest_t = self._predictions[-1].time if self._predictions else 0.0
+            pending_fresh = (
+                self._pending_refresh_suggestion
+                and (
+                    self._pending_refresh_suggested_at_sec is None
+                    or (latest_t - self._pending_refresh_suggested_at_sec) <= 60.0
+                )
             )
+            is_refresh_break = (
+                reason == "refresh_break"
+                or (reason is None and pending_fresh)
+            )
+            if is_refresh_break:
+                # Close out any prior recovery tracker before starting a new break
+                self._finalize_active_recovery()
+                self._in_refresh_break = True
+                self._pending_refresh_suggestion = False
+                self._pending_refresh_suggested_at_sec = None
+                self._current_break_pre_avg = self._compute_recent_avg_score(
+                    window_sec=self.decision_maker.config.recovery_window_sec
+                )
+            elif reason == "manual" or not pending_fresh:
+                # Clear stale or explicitly rejected refresh suggestion on manual pause
+                self._pending_refresh_suggestion = False
+                self._pending_refresh_suggested_at_sec = None
         return status_msg
 
     def resume(self, timestamp_ms: Optional[float] = None) -> StatusMessage:
@@ -227,10 +262,15 @@ class SessionCoordinator:
                 if self._last_suggestion_active_sec is None
                 else max(0.0, active_sec - self._last_suggestion_active_sec)
             )
+            recent_window = self._build_recent_window(active_sec)
+            if len(recent_window) < cfg.min_window_samples:
+                # M-3: Do not advance _last_eval_active_sec when sample count is insufficient
+                return None
+
             context = SessionContext(
                 active_elapsed_sec=active_sec,
                 is_paused=self.session.is_paused,
-                recent_window=self._build_recent_window(active_sec),
+                recent_window=recent_window,
                 seconds_since_last_eval=sec_since_eval,
                 seconds_since_last_suggestion=sec_since_suggestion,
                 refresh_count=self._refresh_count,
@@ -241,6 +281,7 @@ class SessionCoordinator:
             if decision.should_suggest_refresh and decision.refresh_suggestion is not None:
                 self._last_suggestion_active_sec = active_sec
                 self._pending_refresh_suggestion = True
+                self._pending_refresh_suggested_at_sec = active_sec
                 return decision.refresh_suggestion
             return None
         except Exception as exc:
@@ -292,7 +333,17 @@ class SessionCoordinator:
         | RefreshSuggestionMessage
     ]:
         """Run preprocessing + inference in worker thread under per-session lock, then evaluate DM."""
+        step_epoch = snapshot.get("lifecycle_epoch")
         async with self._inference_lock:
+            if (
+                self.session.is_paused
+                or self.session.is_finished
+                or (
+                    step_epoch is not None
+                    and self.session.lifecycle_epoch != step_epoch
+                )
+            ):
+                return []
             t_start = time.perf_counter()
             if pool is not None:
                 loop = asyncio.get_running_loop()
@@ -311,13 +362,22 @@ class SessionCoordinator:
                     float(snapshot["cum_active_sec"]),
                     t_start,
                     snapshot.get("ema_reset_epoch"),
+                    step_epoch,
                 )
             else:
                 out_msg = await asyncio.to_thread(
                     self.session.step_from_snapshot, snapshot
                 )
 
-        if self.session.is_paused:
+        if (
+            out_msg is None
+            or self.session.is_paused
+            or self.session.is_finished
+            or (
+                step_epoch is not None
+                and self.session.lifecycle_epoch != step_epoch
+            )
+        ):
             return []
 
         if isinstance(out_msg, PredictionMessage):
@@ -347,6 +407,9 @@ class SessionCoordinator:
         self, active_duration_sec: Optional[float] = None
     ) -> SessionSummaryMessage:
         """Compute closing session summary via stateless DecisionMaker with exception isolation."""
+        mark_finished = getattr(self.session, "mark_finished", None)
+        if callable(mark_finished):
+            mark_finished()
         self._finalize_active_recovery()
         resolved_elapsed = (
             float(active_duration_sec)

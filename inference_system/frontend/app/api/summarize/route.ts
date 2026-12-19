@@ -1,10 +1,11 @@
 // ============================================================
 // app/api/summarize/route.ts
 // Claude API によるリアルタイム講義文字起こし要約エンドポイント
-// - Firebase ID トークン検証
-// - 最小15秒間隔・セッション10回/1時間20回レート制限 (429)
-// - 0:00〜currentTime の文字起こし抽出 + 12,000文字前後分割キャップ
-// - CLAUDE_MODEL_ID (デフォルト claude-haiku-4-5-20251001)
+// - Firebase ID トークン検証（無効化ユーザー排除・タイムアウト付き）
+// - サーバー発行 HMAC 署名 HttpOnly Cookie セッション（クライアント指定 sessionId は不使用）
+// - 分散ストア対応（Upstash Redis / Vercel KV）多層レート制限
+//   （グローバル上限 + IP上限 + UID上限 + セッション上限）
+// - 0:00〜currentTime の静的文字起こし抽出 + 12,000文字前後分割キャップ
 // ============================================================
 
 import { NextRequest, NextResponse } from "next/server";
@@ -13,30 +14,16 @@ import {
   CNN_TRANSCRIPT_DATA,
   extractTranscriptUntil,
 } from "../../data/cnnLecture";
+import { verifyFirebaseIdTokenLocally } from "../../lib/firebaseJwtVerify";
+import {
+  checkAndRecordSummarizeRateLimit,
+  resolveOrMintSignedSession,
+} from "../../lib/summarizeRateLimit";
 
 const DEFAULT_CLAUDE_MODEL_ID = "claude-haiku-4-5-20251001";
-const MIN_INTERVAL_MS = 15 * 1000;
-const MAX_PER_SESSION = 10;
-const MAX_PER_HOUR = 20;
-const HOUR_MS = 60 * 60 * 1000;
+const MAX_REQUEST_BYTES = 4_096;
+const UPSTREAM_TIMEOUT_MS = 15_000;
 const NO_STORE_HEADERS = { "Cache-Control": "no-store" } as const;
-
-interface UserRateState {
-  lastRequestAt: number;
-  hourTimestamps: number[];
-  sessionCounts: Map<string, number>;
-}
-
-const rateStateMap = new Map<string, UserRateState>();
-
-function cleanupRateStates(now: number): void {
-  if (rateStateMap.size <= 2000) return;
-  for (const [key, state] of rateStateMap.entries()) {
-    if (now - state.lastRequestAt > HOUR_MS) {
-      rateStateMap.delete(key);
-    }
-  }
-}
 
 function resolveClientIp(req: NextRequest): string {
   const trustedHeader =
@@ -60,7 +47,8 @@ function resolveClientIp(req: NextRequest): string {
 }
 
 async function verifyFirebaseBearerToken(
-  req: NextRequest
+  req: NextRequest,
+  clientIp: string
 ): Promise<{ uid: string } | { errorResponse: NextResponse }> {
   const authHeader = req.headers.get("authorization") || "";
   const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
@@ -73,31 +61,71 @@ async function verifyFirebaseBearerToken(
     process.env.NODE_ENV !== "production" &&
     (requireAuthEnv === "false" || requireAuthEnv === "0");
 
-  const firebaseApiKey =
+  const firebaseProjectId = (
+    process.env.FIREBASE_PROJECT_ID ||
+    process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID ||
+    ""
+  ).trim();
+  const firebaseApiKey = (
     process.env.FIREBASE_API_KEY ||
     process.env.NEXT_PUBLIC_FIREBASE_API_KEY ||
-    "";
+    ""
+  ).trim();
 
   if (!idToken) {
-    if (isLocalBypass || (!firebaseApiKey && process.env.NODE_ENV !== "production")) {
-      return { uid: `ip:${resolveClientIp(req)}` };
+    if (
+      isLocalBypass ||
+      (!firebaseProjectId && !firebaseApiKey && process.env.NODE_ENV !== "production")
+    ) {
+      return { uid: `ip:${clientIp}` };
     }
     return {
       errorResponse: NextResponse.json(
-        { error: "Unauthorized: Missing Firebase Bearer token" },
+        { error: "認証トークンが必要です。" },
         { status: 401, headers: NO_STORE_HEADERS }
       ),
     };
   }
 
+  // M-2: 優先して Google X.509 公開鍵によるローカル RS256 署名検証を行う
+  // （ブラウザ用 API キーの Referer 制限に依存せず高速・安全に検証可能）
+  if (firebaseProjectId) {
+    try {
+      const verified = await verifyFirebaseIdTokenLocally(
+        idToken,
+        firebaseProjectId
+      );
+      if ("uid" in verified) {
+        return { uid: verified.uid };
+      }
+      return {
+        errorResponse: NextResponse.json(
+          { error: "認証トークンが無効または期限切れです。" },
+          { status: 401, headers: NO_STORE_HEADERS }
+        ),
+      };
+    } catch (err) {
+      console.error("[/api/summarize] Local JWKS token verification failed:", err);
+      return {
+        errorResponse: NextResponse.json(
+          { error: "認証確認中に通信エラーが発生しました。" },
+          { status: 502, headers: NO_STORE_HEADERS }
+        ),
+      };
+    }
+  }
+
   if (!firebaseApiKey) {
     if (process.env.NODE_ENV !== "production") {
-      return { uid: `ip:${resolveClientIp(req)}` };
+      return { uid: `ip:${clientIp}` };
     }
+    console.error(
+      "[/api/summarize] Neither FIREBASE_PROJECT_ID nor FIREBASE_API_KEY is configured in production."
+    );
     return {
       errorResponse: NextResponse.json(
-        { error: "Server misconfiguration: Firebase API key is not configured" },
-        { status: 500, headers: NO_STORE_HEADERS }
+        { error: "現在要約機能を利用できません。" },
+        { status: 503, headers: NO_STORE_HEADERS }
       ),
     };
   }
@@ -110,106 +138,40 @@ async function verifyFirebaseBearerToken(
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ idToken }),
         cache: "no-store",
+        signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
       }
     );
     if (!verifyRes.ok) {
       return {
         errorResponse: NextResponse.json(
-          { error: "Unauthorized: Invalid or expired Firebase ID token" },
+          { error: "認証トークンが無効または期限切れです。" },
           { status: 401, headers: NO_STORE_HEADERS }
         ),
       };
     }
     const data = (await verifyRes.json()) as {
-      users?: Array<{ localId?: string }>;
+      users?: Array<{ localId?: string; disabled?: boolean }>;
     };
-    const uid = data.users?.[0]?.localId?.trim();
-    if (!uid) {
+    const user = data.users?.[0];
+    const uid = user?.localId?.trim();
+    if (!uid || user?.disabled === true) {
       return {
         errorResponse: NextResponse.json(
-          { error: "Unauthorized: Token does not map to a valid user" },
+          { error: "有効な認証ユーザーではありません。" },
           { status: 401, headers: NO_STORE_HEADERS }
         ),
       };
     }
     return { uid };
-  } catch {
+  } catch (err) {
+    console.error("[/api/summarize] Firebase token verification failed:", err);
     return {
       errorResponse: NextResponse.json(
-        { error: "Failed to verify Firebase ID token" },
+        { error: "認証確認中に通信エラーが発生しました。" },
         { status: 502, headers: NO_STORE_HEADERS }
       ),
     };
   }
-}
-
-function checkAndRecordRateLimit(
-  actorKey: string,
-  sessionKey: string
-):
-  | { ok: true; remainingInSession: number; remainingInHour: number }
-  | { ok: false; retryAfterSec: number; message: string } {
-  const now = Date.now();
-  cleanupRateStates(now);
-
-  let state = rateStateMap.get(actorKey);
-  if (!state) {
-    state = {
-      lastRequestAt: 0,
-      hourTimestamps: [],
-      sessionCounts: new Map<string, number>(),
-    };
-    rateStateMap.set(actorKey, state);
-  }
-
-  // Prune timestamps older than 1 hour
-  state.hourTimestamps = state.hourTimestamps.filter(
-    (ts) => now - ts < HOUR_MS
-  );
-
-  const elapsedSinceLast = now - state.lastRequestAt;
-  if (state.lastRequestAt > 0 && elapsedSinceLast < MIN_INTERVAL_MS) {
-    const retryAfterSec = Math.ceil((MIN_INTERVAL_MS - elapsedSinceLast) / 1000);
-    return {
-      ok: false,
-      retryAfterSec,
-      message: `連続リクエスト制限中です。${retryAfterSec}秒後に再度お試しください。`,
-    };
-  }
-
-  const currentSessionCount = state.sessionCounts.get(sessionKey) ?? 0;
-  if (currentSessionCount >= MAX_PER_SESSION) {
-    return {
-      ok: false,
-      retryAfterSec: 60,
-      message: `1セッションあたりの要約上限（${MAX_PER_SESSION}回）に達しました。`,
-    };
-  }
-
-  if (state.hourTimestamps.length >= MAX_PER_HOUR) {
-    const oldest = state.hourTimestamps[0];
-    const retryAfterSec = Math.max(
-      1,
-      Math.ceil((HOUR_MS - (now - oldest)) / 1000)
-    );
-    return {
-      ok: false,
-      retryAfterSec,
-      message: `1時間あたりの要約上限（${MAX_PER_HOUR}回）に達しました。時間をおいてお試しください。`,
-    };
-  }
-
-  // Record accepted request
-  state.lastRequestAt = now;
-  state.hourTimestamps.push(now);
-  const nextSessionCount = currentSessionCount + 1;
-  state.sessionCounts.set(sessionKey, nextSessionCount);
-
-  return {
-    ok: true,
-    remainingInSession: MAX_PER_SESSION - nextSessionCount,
-    remainingInHour: MAX_PER_HOUR - state.hourTimestamps.length,
-  };
 }
 
 function formatMmSs(sec: number): string {
@@ -219,36 +181,73 @@ function formatMmSs(sec: number): string {
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
+function buildResponseHeaders(
+  base: Record<string, string>,
+  setCookieHeader: string | null
+): Record<string, string> {
+  if (!setCookieHeader) return base;
+  return { ...base, "Set-Cookie": setCookieHeader };
+}
+
 export async function POST(req: NextRequest) {
-  // 1. Firebase Bearer ID token verification
-  const authResult = await verifyFirebaseBearerToken(req);
+  const clientIp = resolveClientIp(req);
+
+  // 1. Content-Length guard against oversized JSON payloads
+  const contentLengthHeader = req.headers.get("content-length");
+  if (contentLengthHeader) {
+    const len = Number.parseInt(contentLengthHeader, 10);
+    if (Number.isFinite(len) && len > MAX_REQUEST_BYTES) {
+      return NextResponse.json(
+        { error: "リクエストサイズが大きすぎます。" },
+        { status: 413, headers: NO_STORE_HEADERS }
+      );
+    }
+  }
+
+  // 2. Firebase Bearer ID token verification
+  const authResult = await verifyFirebaseBearerToken(req, clientIp);
   if ("errorResponse" in authResult) {
     return authResult.errorResponse;
   }
 
-  // 3. Parse request body
-  let body: { currentTimeSec?: unknown; sessionId?: unknown };
+  // 3. Parse & validate request body (clamp currentTimeSec to lecture duration)
+  let rawBodyText: string;
   try {
-    body = (await req.json()) as { currentTimeSec?: unknown; sessionId?: unknown };
+    rawBodyText = await req.text();
   } catch {
     return NextResponse.json(
-      { error: "Invalid JSON request body" },
+      { error: "リクエストの読み取りに失敗しました。" },
       { status: 400, headers: NO_STORE_HEADERS }
     );
   }
-
-  const currentTimeSec = Number(body.currentTimeSec);
-  if (!Number.isFinite(currentTimeSec) || currentTimeSec < 0) {
+  if (Buffer.byteLength(rawBodyText, "utf8") > MAX_REQUEST_BYTES) {
     return NextResponse.json(
-      { error: "currentTimeSec must be a non-negative finite number" },
+      { error: "リクエストサイズが大きすぎます。" },
+      { status: 413, headers: NO_STORE_HEADERS }
+    );
+  }
+
+  let body: { currentTimeSec?: unknown };
+  try {
+    body = JSON.parse(rawBodyText) as { currentTimeSec?: unknown };
+  } catch {
+    return NextResponse.json(
+      { error: "リクエスト形式が不正です。" },
       { status: 400, headers: NO_STORE_HEADERS }
     );
   }
 
-  const sessionKey =
-    typeof body.sessionId === "string" && body.sessionId.trim().length > 0
-      ? body.sessionId.trim().slice(0, 64)
-      : "default";
+  const rawCurrentTimeSec = Number(body.currentTimeSec);
+  if (!Number.isFinite(rawCurrentTimeSec) || rawCurrentTimeSec < 0) {
+    return NextResponse.json(
+      { error: "再生時刻の指定が不正です。" },
+      { status: 400, headers: NO_STORE_HEADERS }
+    );
+  }
+  const currentTimeSec = Math.min(
+    rawCurrentTimeSec,
+    CNN_TRANSCRIPT_DATA.durationSec
+  );
 
   // 4. Extract 0:00..currentTimeSec transcript (no spoiler beyond currentTimeSec)
   const { text: rawTranscript, segmentCount } =
@@ -260,13 +259,24 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  // 5. Rate limit check (15s interval / 10 per session / 20 per hour)
-  const rateResult = checkAndRecordRateLimit(authResult.uid, sessionKey);
+  // 5. Server-issued HMAC signed session cookie (ignores client body.sessionId)
+  const signedSession = resolveOrMintSignedSession(
+    req.headers.get("cookie"),
+    authResult.uid
+  );
+
+  // 6. Multi-layer distributed rate limit check (Global + IP + UID + Signed Session)
+  const rateResult = await checkAndRecordSummarizeRateLimit({
+    uid: authResult.uid,
+    clientIp,
+    sessionId: signedSession.sessionId,
+    isNewSession: signedSession.isNewSession,
+  });
   if (!rateResult.ok) {
     return NextResponse.json(
       { error: rateResult.message },
       {
-        status: 429,
+        status: rateResult.status,
         headers: {
           "Retry-After": String(rateResult.retryAfterSec),
           ...NO_STORE_HEADERS,
@@ -275,19 +285,23 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  // 6. Apply 12,000-character cap (head 2,000 + tail 10,000)
+  // 7. Apply 12,000-character cap (head 2,000 + tail 10,000)
   const { text: cappedTranscript, truncated } =
     capTranscriptForSummary(rawTranscript);
 
-  // 7. Call Anthropic Claude API
+  // 8. Call Anthropic Claude API
   const apiKey = process.env.ANTHROPIC_API_KEY?.trim();
   if (!apiKey) {
+    console.error("[/api/summarize] ANTHROPIC_API_KEY is not configured.");
     return NextResponse.json(
+      { error: "現在要約機能を利用できません。" },
       {
-        error:
-          "サーバーに ANTHROPIC_API_KEY が設定されていないため要約を実行できません。",
-      },
-      { status: 503, headers: NO_STORE_HEADERS }
+        status: 503,
+        headers: buildResponseHeaders(
+          { ...NO_STORE_HEADERS },
+          signedSession.setCookieHeader
+        ),
+      }
     );
   }
 
@@ -332,14 +346,25 @@ export async function POST(req: NextRequest) {
         messages: [{ role: "user", content: userPrompt }],
       }),
       cache: "no-store",
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     });
 
     if (!anthropicRes.ok) {
       const errText = await anthropicRes.text().catch(() => "");
-      console.error("[/api/summarize] Anthropic API error:", anthropicRes.status, errText);
+      console.error(
+        "[/api/summarize] Anthropic API error:",
+        anthropicRes.status,
+        errText
+      );
       return NextResponse.json(
-        { error: `要約APIの呼び出しに失敗しました (HTTP ${anthropicRes.status})` },
-        { status: 502, headers: NO_STORE_HEADERS }
+        { error: "要約の生成に失敗しました。時間をおいて再度お試しください。" },
+        {
+          status: 502,
+          headers: buildResponseHeaders(
+            { ...NO_STORE_HEADERS },
+            signedSession.setCookieHeader
+          ),
+        }
       );
     }
 
@@ -356,27 +381,43 @@ export async function POST(req: NextRequest) {
     if (!summaryText) {
       return NextResponse.json(
         { error: "要約テキストを生成できませんでした。" },
-        { status: 502, headers: NO_STORE_HEADERS }
+        {
+          status: 502,
+          headers: buildResponseHeaders(
+            { ...NO_STORE_HEADERS },
+            signedSession.setCookieHeader
+          ),
+        }
       );
     }
 
     return NextResponse.json(
       {
         summary: summaryText,
-        model: modelId,
         currentTimeSec,
         charCount: cappedTranscript.length,
         truncated,
         remainingInSession: rateResult.remainingInSession,
         remainingInHour: rateResult.remainingInHour,
       },
-      { headers: NO_STORE_HEADERS }
+      {
+        headers: buildResponseHeaders(
+          { ...NO_STORE_HEADERS },
+          signedSession.setCookieHeader
+        ),
+      }
     );
   } catch (err) {
     console.error("[/api/summarize] Unexpected error:", err);
     return NextResponse.json(
       { error: "要約処理中に通信エラーが発生しました。" },
-      { status: 502, headers: NO_STORE_HEADERS }
+      {
+        status: 502,
+        headers: buildResponseHeaders(
+          { ...NO_STORE_HEADERS },
+          signedSession.setCookieHeader
+        ),
+      }
     );
   }
 }

@@ -3,9 +3,70 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from typing import Any, Literal, Optional, Union
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
+
+
+def _validate_bounded_nested_dict(
+    value: Optional[dict[str, Any]],
+    *,
+    field_name: str,
+    max_top_keys: int,
+    max_total_leaves: int,
+    max_depth: int = 3,
+) -> Optional[dict[str, Any]]:
+    """Reject oversized nested dicts and non-finite numeric leaves to prevent OOM/NaN DoS."""
+    if value is None:
+        return None
+    if len(value) > max_top_keys:
+        raise ValueError(
+            f"'{field_name}' exceeds maximum top-level key limit ({max_top_keys})."
+        )
+    leaves = 0
+
+    def _walk(node: Any, depth: int) -> None:
+        nonlocal leaves
+        if depth > max_depth:
+            raise ValueError(
+                f"'{field_name}' exceeds maximum nesting depth ({max_depth})."
+            )
+        if isinstance(node, dict):
+            if len(node) > max_total_leaves:
+                raise ValueError(
+                    f"'{field_name}' exceeds maximum entry count ({max_total_leaves})."
+                )
+            for v in node.values():
+                _walk(v, depth + 1)
+        elif isinstance(node, (int, float)) and not isinstance(node, bool):
+            if not math.isfinite(float(node)):
+                raise ValueError(f"'{field_name}' contains non-finite numeric value.")
+            leaves += 1
+            if leaves > max_total_leaves:
+                raise ValueError(
+                    f"'{field_name}' exceeds maximum leaf count ({max_total_leaves})."
+                )
+        elif node is None:
+            leaves += 1
+            if leaves > max_total_leaves:
+                raise ValueError(
+                    f"'{field_name}' exceeds maximum leaf count ({max_total_leaves})."
+                )
+        else:
+            raise ValueError(
+                f"'{field_name}' contains unsupported value type: {type(node).__name__}."
+            )
+
+    _walk(value, 0)
+    return value
 
 
 # ── Client -> Server Messages ────────────────────────────────────────────────
@@ -24,27 +85,42 @@ class CalibrationMessage(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     type: Literal["calibration"]
-    timestamp_ms: Optional[float] = None
-    duration_sec: Optional[float] = None
-    frame_count: Optional[int] = None
+    timestamp_ms: Optional[float] = Field(default=None, allow_inf_nan=False)
+    duration_sec: Optional[float] = Field(default=None, allow_inf_nan=False)
+    frame_count: Optional[int] = Field(default=None, ge=0, le=100_000)
     mean_landmarks: dict[str, Any] = Field(
         ...,
         validation_alias=AliasChoices("mean_landmarks", "meanLandmarks"),
     )
 
+    @field_validator("mean_landmarks")
+    @classmethod
+    def _validate_mean_landmarks(cls, v: dict[str, Any]) -> dict[str, Any]:
+        checked = _validate_bounded_nested_dict(
+            v,
+            field_name="mean_landmarks",
+            max_top_keys=10,
+            max_total_leaves=192,
+            max_depth=3,
+        )
+        assert checked is not None
+        return checked
+
 
 class FramePayload(BaseModel):
     """Single 25fps feature frame sent inside a micro-batch."""
 
-    model_config = ConfigDict(extra="allow", populate_by_name=True)
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
-    time: Optional[float] = None
+    time: Optional[float] = Field(default=None, allow_inf_nan=False)
     client_epoch_ms: Optional[float] = Field(
         default=None,
+        allow_inf_nan=False,
         validation_alias=AliasChoices("client_epoch_ms", "clientEpochMs"),
     )
     client_perf_ms: Optional[float] = Field(
         default=None,
+        allow_inf_nan=False,
         validation_alias=AliasChoices("client_perf_ms", "clientPerfMs"),
     )
     rppg: Optional[dict[str, Any]] = None
@@ -53,6 +129,43 @@ class FramePayload(BaseModel):
         default=None,
         validation_alias=AliasChoices("landmark_centroid", "landmarkCentroid"),
     )
+
+    @field_validator("rppg")
+    @classmethod
+    def _validate_rppg(cls, v: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
+        return _validate_bounded_nested_dict(
+            v,
+            field_name="rppg",
+            max_top_keys=16,
+            max_total_leaves=64,
+            max_depth=3,
+        )
+
+    @field_validator("landmarks")
+    @classmethod
+    def _validate_landmarks(
+        cls, v: Optional[dict[str, Any]]
+    ) -> Optional[dict[str, Any]]:
+        return _validate_bounded_nested_dict(
+            v,
+            field_name="landmarks",
+            max_top_keys=10,
+            max_total_leaves=192,
+            max_depth=3,
+        )
+
+    @field_validator("landmark_centroid")
+    @classmethod
+    def _validate_landmark_centroid(
+        cls, v: Optional[dict[str, Any]]
+    ) -> Optional[dict[str, Any]]:
+        return _validate_bounded_nested_dict(
+            v,
+            field_name="landmark_centroid",
+            max_top_keys=8,
+            max_total_leaves=16,
+            max_depth=2,
+        )
 
     @model_validator(mode="after")
     def _ensure_timestamp_present(self) -> "FramePayload":
@@ -84,29 +197,32 @@ class PauseMessage(BaseModel):
     """Pause inference when the client switches the camera off or takes a break."""
 
     type: Literal["pause"]
-    timestamp_ms: Optional[float] = None
+    timestamp_ms: Optional[float] = Field(default=None, allow_inf_nan=False)
+    reason: Optional[Literal["manual", "refresh_break"]] = None
 
 
 class ResumeMessage(BaseModel):
     """Resume inference within 5 minutes of pausing."""
 
     type: Literal["resume"]
-    timestamp_ms: Optional[float] = None
+    timestamp_ms: Optional[float] = Field(default=None, allow_inf_nan=False)
 
 
 class PingMessage(BaseModel):
     """Heartbeat ping from client."""
 
     type: Literal["ping"]
-    timestamp_ms: Optional[float] = None
+    timestamp_ms: Optional[float] = Field(default=None, allow_inf_nan=False)
 
 
 class FinishSessionMessage(BaseModel):
     """Client notification that lecture playback finished and summary is requested."""
 
     type: Literal["finish_session"]
-    timestamp_ms: Optional[float] = None
-    active_duration_sec: Optional[float] = Field(default=None, ge=0.0)
+    timestamp_ms: Optional[float] = Field(default=None, allow_inf_nan=False)
+    active_duration_sec: Optional[float] = Field(
+        default=None, ge=0.0, allow_inf_nan=False
+    )
 
 
 ClientMessage = Union[

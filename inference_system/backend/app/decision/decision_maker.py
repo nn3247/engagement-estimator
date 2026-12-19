@@ -56,7 +56,7 @@ class DecisionMakerConfig:
     eval_interval_sec: float = 30.0
     warmup_grace_sec: float = 90.0
     focus_threshold: float = 0.5175
-    low_focus_ratio_threshold: float = 0.70
+    low_focus_ratio_threshold: float = 0.50
     ear_low_threshold: float = 0.85
     gaze_h_deg_threshold: float = 15.0
     gaze_v_deg_threshold: float = 10.0
@@ -88,7 +88,7 @@ class DecisionMakerConfig:
             eval_interval_sec=float(dm.get("eval_interval_sec", 30.0)),
             warmup_grace_sec=float(dm.get("warmup_grace_sec", 90.0)),
             focus_threshold=float(inf.get("threshold", 0.5175)),
-            low_focus_ratio_threshold=float(dm.get("low_focus_ratio_threshold", 0.70)),
+            low_focus_ratio_threshold=float(dm.get("low_focus_ratio_threshold", 0.50)),
             ear_low_threshold=float(dm.get("ear_low_threshold", 0.85)),
             gaze_h_deg_threshold=float(dm.get("gaze_h_deg_threshold", 15.0)),
             gaze_v_deg_threshold=float(dm.get("gaze_v_deg_threshold", 10.0)),
@@ -329,10 +329,17 @@ class DecisionMaker:
             if distracted_ratio >= cfg.aux_ratio_threshold - 1e-9
             else 0.14 * (distracted_ratio / max(cfg.aux_ratio_threshold, 1e-6))
         )
-        dm_score = round(
-            min(1.0, max(0.0, 0.70 * low_focus_ratio + ear_contrib + distract_contrib)),
-            4,
+        # M-3: Wire low_focus_ratio_threshold smoothly so auxiliary cues alone cannot
+        # push a predominantly focused user past dm_score_threshold (0.50).
+        aux_scale = (
+            1.0
+            if low_focus_ratio >= cfg.low_focus_ratio_threshold - 1e-9
+            else max(0.0, low_focus_ratio / max(cfg.low_focus_ratio_threshold, 1e-6))
         )
+        raw_score = 0.70 * low_focus_ratio + (ear_contrib + distract_contrib) * aux_scale
+        if low_focus_ratio < cfg.low_focus_ratio_threshold - 1e-9:
+            raw_score = min(raw_score, max(0.0, cfg.dm_score_threshold - 0.01))
+        dm_score = round(min(1.0, max(0.0, raw_score)), 4)
         return low_focus_ratio, low_ear_ratio, distracted_ratio, dm_score
 
     def inspect_diagnostics(

@@ -27,6 +27,7 @@ interface HeaderBarProps {
   onExportCsv: () => void;
   onFinishLecture: () => void;
   onShowSummary: () => void;
+  onDisconnectSession: () => void;
   onTriggerRefreshSuggestion: () => void;
 }
 
@@ -105,6 +106,7 @@ export default function HeaderBar({
   onExportCsv,
   onFinishLecture,
   onShowSummary,
+  onDisconnectSession,
   onTriggerRefreshSuggestion,
 }: HeaderBarProps) {
   const assistTabRef = useRef<HTMLButtonElement | null>(null);
@@ -164,14 +166,6 @@ export default function HeaderBar({
     : isInferring && hasValidSnr
       ? "text-[#18181B]"
       : "text-[#57534E]";
-
-  // アシストモードでは実際の異常・未検出があるときのみ警告を表示（未計測時の常時「正常」表示は行わない）
-  const assistWarning =
-    phase === "error" || backendWarmupState === "error"
-      ? "サーバー接続エラー"
-      : isFaceMissing
-        ? "顔が検出されていません"
-        : null;
 
   const handleTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
     if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
@@ -242,29 +236,23 @@ export default function HeaderBar({
             </div>
           </nav>
 
-          <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-            <span
-              className={`w-[6px] h-[6px] rounded-full ${indicator.dotClass} ${
-                indicator.pulse ? "animate-pulse" : ""
-              }`}
-              aria-hidden="true"
-            />
-            <span className={`text-xs font-medium ${indicator.textClass}`}>
-              {indicator.text}
+          {mode === "developer" && (
+            <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+              <span
+                className={`w-[6px] h-[6px] rounded-full ${indicator.dotClass} ${
+                  indicator.pulse ? "animate-pulse" : ""
+                }`}
+                aria-hidden="true"
+              />
+              <span className={`text-xs font-medium ${indicator.textClass}`}>
+                {indicator.text}
+              </span>
             </span>
-          </span>
+          )}
         </div>
 
-        {/* Center: Actual Warning (Assist) or Hairline Metrics Bar (Developer) */}
-        {mode === "assist" ? (
-          assistWarning ? (
-            <div className="hidden sm:inline-flex items-center gap-3 text-xs font-medium whitespace-nowrap">
-              <span className="inline-flex items-center gap-1.5 text-[#92400E] bg-[#FFFBEB] border border-[#FDE68A] px-2 py-0.5 rounded-[3px]">
-                {assistWarning}
-              </span>
-            </div>
-          ) : null
-        ) : (
+        {/* Center: Hairline Metrics Bar (Developer only; Assist alerts moved into right side panel) */}
+        {mode === "developer" && (
           <div
             className="hidden sm:inline-flex items-center border border-[#E4E2DC] rounded-[4px] bg-[#FFFFFF] divide-x divide-[#E4E2DC]"
             aria-label="計測ステータス"
@@ -348,6 +336,21 @@ export default function HeaderBar({
                 <span className="text-[11px] font-mono tabular-nums text-[#57534E]">
                   {logCount}
                 </span>
+              </button>
+              <button
+                type="button"
+                onClick={onDisconnectSession}
+                disabled={
+                  phase !== "connecting" &&
+                  phase !== "calibrating" &&
+                  phase !== "warmup" &&
+                  phase !== "visual_only" &&
+                  phase !== "full_fusion" &&
+                  phase !== "paused"
+                }
+                className="min-h-[44px] lg:min-h-[28px] lg:h-[28px] px-3 rounded-[4px] text-xs font-medium bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[#B91C1C] border border-[#FECACA] disabled:bg-[#FFFFFF] disabled:text-[#57534E] disabled:border-[#C7C3B9] disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer inline-flex items-center whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#B91C1C]"
+              >
+                接続切断
               </button>
             </>
           )}

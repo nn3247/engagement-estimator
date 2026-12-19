@@ -5,8 +5,9 @@
 
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
+  BackendWarmupState,
   ChartPoint,
   SessionPhase,
   VerificationLogRow,
@@ -28,9 +29,11 @@ export interface AssistWorkspaceProps {
   pauseRemainingSec: number;
   isFaceDetected: boolean;
   calibrationRemainingSec: number;
+  backendWarmupState: BackendWarmupState;
   latestPrediction: WsPredictionMessage | null;
   chartHistory: ChartPoint[];
   sessionId: string | null;
+  logCount: number;
   getIdToken: (forceRefresh?: boolean) => Promise<string>;
   getVerificationLogs: () => readonly VerificationLogRow[];
   refreshSuggestion: WsRefreshSuggestionMessage | null;
@@ -43,11 +46,12 @@ export interface AssistWorkspaceProps {
   onLectureVideoElement?: (el: HTMLVideoElement | null) => void;
   cameraError: string | null;
   serverWarning: string | null;
+  serverWarningCode: string | null;
   errorMessage: string | null;
   onPrepareCamera: () => void;
   onStopCameraPreview: () => void;
   onStartSession: () => void;
-  onPauseSession: () => void;
+  onPauseSession: (reason?: "manual" | "refresh_break") => void;
   onResumeSession: () => void;
   onFinishSession: () => void;
   onDismissRefreshSuggestion: () => void;
@@ -67,9 +71,11 @@ export default function AssistWorkspace({
   pauseRemainingSec,
   isFaceDetected,
   calibrationRemainingSec,
+  backendWarmupState,
   latestPrediction,
   chartHistory,
   sessionId,
+  logCount,
   getIdToken,
   getVerificationLogs,
   refreshSuggestion,
@@ -82,6 +88,7 @@ export default function AssistWorkspace({
   onLectureVideoElement,
   cameraError,
   serverWarning,
+  serverWarningCode,
   errorMessage,
   onPrepareCamera,
   onStopCameraPreview,
@@ -102,6 +109,8 @@ export default function AssistWorkspace({
   const [sessionGeneration, setSessionGeneration] = useState(0);
   const [isSidePanelOpen, setIsSidePanelOpen] = useState(true);
   const [sidePanelClosedAtNonce, setSidePanelClosedAtNonce] = useState(-1);
+  const [sidePanelClosedAtDisconnectNonce, setSidePanelClosedAtDisconnectNonce] =
+    useState(-1);
   const [isChartOpen, setIsChartOpen] = useState(true);
   const [seekRequest, setSeekRequest] = useState<{
     sec: number;
@@ -112,6 +121,7 @@ export default function AssistWorkspace({
   const [isBreakActive, setIsBreakActive] = useState(false);
   const [breakTotalSec, setBreakTotalSec] = useState(DEFAULT_BREAK_SEC);
   const [breakRemainingSec, setBreakRemainingSec] = useState(DEFAULT_BREAK_SEC);
+  const breakEndAtMsRef = useRef<number | null>(null);
 
   const maxReachedVideoSec =
     maxReachedState.epoch === disconnectNonce ? maxReachedState.sec : 0;
@@ -127,14 +137,38 @@ export default function AssistWorkspace({
     phase !== "finished" &&
     phase !== "idle" &&
     phase !== "error";
+  const isCameraActive =
+    phase === "camera_ready" ||
+    phase === "calibrating" ||
+    phase === "warmup" ||
+    phase === "visual_only" ||
+    phase === "full_fusion";
+  const isFaceMissing = isCameraActive && !isCameraPaused && !isFaceDetected;
+  const faceRateWarning =
+    serverWarningCode === "LOW_FACE_DETECTION_RATE"
+      ? (serverWarning ?? "顔検出率が低下しています")
+      : null;
+  const connectionNotice =
+    errorMessage ||
+    cameraError ||
+    (serverWarningCode !== "LOW_FACE_DETECTION_RATE" ? serverWarning : null) ||
+    (backendWarmupState === "error" ? "サーバー接続エラー" : null);
   const effectiveSidePanelOpen =
     isSidePanelOpen ||
     (Boolean(refreshSuggestion) &&
       sidePanelClosedAtNonce !== refreshSuggestionNonce) ||
+    (Boolean(connectionNotice) &&
+      disconnectNonce > 0 &&
+      sidePanelClosedAtDisconnectNonce !== disconnectNonce) ||
     effectiveBreakActive;
   const showSummaryOverlay =
     phase === "finished" && !summaryDismissedForReview;
-  const hasNoticeBanner = Boolean(cameraError || serverWarning || errorMessage);
+
+  // M-6: logCount 連動のスナップショット配列で最終追記時も SessionSummaryView の useMemo を確実に更新
+  const summaryLogs = useMemo(() => {
+    void logCount;
+    return [...getVerificationLogs()];
+  }, [getVerificationLogs, logCount]);
 
   // 左カラムの利用可能サイズを監視し、デスクトップ1画面収容時に動画の左右黒帯がゼロ＆下のグラフと同幅になる最適幅を算出
   useEffect(() => {
@@ -143,15 +177,21 @@ export default function AssistWorkspace({
     if (!el) return;
     const update = () => {
       if (window.innerWidth < 1024) {
-        setLeftColSize({ width: 0, height: 0 });
+        setLeftColSize((prev) =>
+          prev.width === 0 && prev.height === 0 ? prev : { width: 0, height: 0 }
+        );
         return;
       }
       const rect = el.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) {
-        setLeftColSize({
-          width: Math.floor(rect.width),
-          height: Math.floor(rect.height),
-        });
+      // M-7: 開発者モード切替時の 1x1px 退避領域によるサイズ破壊を無視
+      if (rect.width >= 100 && rect.height >= 100) {
+        const nextW = Math.floor(rect.width);
+        const nextH = Math.floor(rect.height);
+        setLeftColSize((prev) =>
+          prev.width === nextW && prev.height === nextH
+            ? prev
+            : { width: nextW, height: nextH }
+        );
       }
     };
     update();
@@ -164,9 +204,8 @@ export default function AssistWorkspace({
     };
   }, [showSummaryOverlay, effectiveSidePanelOpen]);
 
-  // 動画タイトルバー(~44px) + 集中度グラフパネル(開: ~204px / 閉: ~46px) + 隙間(8px) + 警告枠
-  const nonVideoHeight =
-    44 + (isChartOpen ? 204 : 46) + 8 + (hasNoticeBanner ? 42 : 0);
+  // 動画タイトルバー(~44px) + 集中度グラフパネル(開: ~204px / 閉: ~46px) + 隙間(8px)
+  const nonVideoHeight = 44 + (isChartOpen ? 204 : 46) + 8;
   const fittedColumnWidth =
     leftColSize.width > 0 && leftColSize.height > 0
       ? Math.max(
@@ -191,52 +230,63 @@ export default function AssistWorkspace({
   );
 
   const handleEndBreak = useCallback(() => {
+    breakEndAtMsRef.current = null;
     setIsBreakActive(false);
     setBreakRemainingSec(DEFAULT_BREAK_SEC);
     onResumeSession();
   }, [onResumeSession]);
 
-  // 3分間休憩カウントダウンタイマー（0秒で自動再開）
+  const handleEndBreakRef = useRef(handleEndBreak);
+  useEffect(() => {
+    handleEndBreakRef.current = handleEndBreak;
+  }, [handleEndBreak]);
+
+  // 3分間休憩カウントダウンタイマー（親の1秒毎再レンダリングで破棄されないよう壁時計ベース＋Ref経由で実行）
   useEffect(() => {
     if (!effectiveBreakActive) return;
     const timer = setInterval(() => {
-      setBreakRemainingSec((prev) => {
-        if (prev <= 1) {
-          clearInterval(timer);
-          queueMicrotask(() => {
-            handleEndBreak();
-          });
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
+      const endAt = breakEndAtMsRef.current;
+      const remaining =
+        endAt !== null
+          ? Math.max(0, Math.ceil((endAt - Date.now()) / 1000))
+          : 0;
+      if (remaining <= 0) {
+        clearInterval(timer);
+        setBreakRemainingSec(0);
+        handleEndBreakRef.current();
+        return;
+      }
+      setBreakRemainingSec(remaining);
+    }, 500);
     return () => clearInterval(timer);
-  }, [effectiveBreakActive, handleEndBreak]);
+  }, [effectiveBreakActive]);
 
   const handleAcceptBreak = useCallback(() => {
     const breakSec =
       refreshSuggestion?.recommended_break_sec ?? DEFAULT_BREAK_SEC;
     setBreakTotalSec(breakSec);
     setBreakRemainingSec(breakSec);
+    breakEndAtMsRef.current = Date.now() + breakSec * 1000;
     setIsBreakActive(true);
     onDismissRefreshSuggestion();
-    onPauseSession();
+    onPauseSession("refresh_break");
   }, [onDismissRefreshSuggestion, onPauseSession, refreshSuggestion]);
 
   const handleCloseSidePanel = useCallback(() => {
     setIsSidePanelOpen(false);
     setSidePanelClosedAtNonce(refreshSuggestionNonce);
-  }, [refreshSuggestionNonce]);
+    setSidePanelClosedAtDisconnectNonce(disconnectNonce);
+  }, [disconnectNonce, refreshSuggestionNonce]);
 
   const handleToggleSidePanel = useCallback(() => {
     if (effectiveSidePanelOpen) {
       setIsSidePanelOpen(false);
       setSidePanelClosedAtNonce(refreshSuggestionNonce);
+      setSidePanelClosedAtDisconnectNonce(disconnectNonce);
     } else {
       setIsSidePanelOpen(true);
     }
-  }, [effectiveSidePanelOpen, refreshSuggestionNonce]);
+  }, [disconnectNonce, effectiveSidePanelOpen, refreshSuggestionNonce]);
 
   const handleSeekToSec = useCallback((sec: number) => {
     setSeekRequest((prev) => ({ sec, nonce: (prev?.nonce ?? 0) + 1 }));
@@ -264,122 +314,119 @@ export default function AssistWorkspace({
     onFinishSession();
   }, [onFinishSession]);
 
-  if (showSummaryOverlay) {
-    return (
-      <div
-        id="panel-assist"
-        role="tabpanel"
-        aria-labelledby="tab-assist"
-        className="flex-1 min-h-0 flex flex-col"
-      >
-        <SessionSummaryView
-          logs={getVerificationLogs()}
-          summary={sessionSummary}
-          isSummaryLoading={isSummaryLoading}
-          onExportCsv={onExportCsv}
-          onJumpToTimestamp={handleJumpFromSummary}
-          onRestartLecture={handleRestartLecture}
-        />
-      </div>
-    );
-  }
-
   return (
     <div
       id="panel-assist"
       role="tabpanel"
       aria-labelledby="tab-assist"
-      className="flex-1 min-h-0 w-full max-w-[1600px] mx-auto px-3 sm:px-5 py-3 flex flex-col gap-3 lg:overflow-hidden"
+      className="flex-1 min-h-0 w-full flex flex-col lg:overflow-hidden"
     >
-      {/* メイン 2ペイン（左: 黒帯なし動画＋同幅集中度グラフ / 右: リフレッシュ提案・休憩タイマー・クイズ・要約パネル開閉可） */}
-      <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-3.5 lg:overflow-hidden">
-        <div
-          ref={leftColumnRef}
-          className="flex-1 min-w-0 lg:h-full lg:min-h-0 flex flex-col items-center justify-start"
-        >
-          <div
-            style={
-              fittedColumnWidth
-                ? { width: `${fittedColumnWidth}px`, maxWidth: "100%" }
-                : undefined
-            }
-            className="w-full flex flex-col gap-2"
-          >
-            <VideoLecturePlayer
-              cameraStream={cameraStream}
-              phase={phase}
-              elapsedSec={elapsedSec}
-              isModelReady={isModelReady}
-              isCameraPaused={isCameraPaused}
-              pauseRemainingSec={pauseRemainingSec}
-              isFaceDetected={isFaceDetected}
-              calibrationRemainingSec={calibrationRemainingSec}
-              isBreakActive={effectiveBreakActive}
-              isSidePanelOpen={effectiveSidePanelOpen}
-              videoAspect={videoAspect}
-              seekRequest={seekRequest}
-              disconnectNonce={disconnectNonce}
-              onVideoAspectChange={setVideoAspect}
-              onLectureVideoElement={onLectureVideoElement}
-              onPrepareCamera={onPrepareCamera}
-              onStopCameraPreview={onStopCameraPreview}
-              onStartWithCalibration={onStartSession}
-              onPauseSession={onPauseSession}
-              onResumeSession={onResumeSession}
-              onToggleSidePanel={handleToggleSidePanel}
-              onTimeUpdateSec={handleVideoTimeUpdate}
-              onVideoEnded={handleFinishLecture}
-            />
-
-            {/* 動画と同じ横幅に揃う折りたたみ可能な集中度推移グラフ & スコア [%] */}
-            <AssistConcentrationPanel
-              data={chartHistory}
-              latestPrediction={latestPrediction}
-              isWaitingForScore={
-                latestPrediction === null &&
-                (hasLectureStarted ||
-                  phase === "connecting" ||
-                  phase === "calibrating")
-              }
-              isOpen={isChartOpen}
-              onToggle={() => setIsChartOpen((open) => !open)}
-            />
-
-            {hasNoticeBanner && (
-              <div
-                role="status"
-                aria-live="polite"
-                className="shrink-0 rounded-[4px] border border-[#FDE68A] bg-[#FFFBEB] px-3 py-1.5 text-xs text-[#92400E] break-words"
-              >
-                {errorMessage || cameraError || serverWarning}
-              </div>
-            )}
-          </div>
-        </div>
-
-        <div
-          className={
-            effectiveSidePanelOpen
-              ? "w-full lg:w-[360px] xl:w-[400px] shrink-0 lg:h-full lg:min-h-0 min-h-[380px]"
-              : "hidden"
-          }
-        >
-          <AssistChatPanel
-            key={`${sessionGeneration}-${disconnectNonce}`}
-            currentTimeSec={currentVideoSec}
-            maxReachedSec={maxReachedVideoSec}
-            hasLectureStarted={hasLectureStarted}
-            sessionId={sessionId}
-            getIdToken={getIdToken}
-            refreshSuggestion={refreshSuggestion}
-            isBreakActive={effectiveBreakActive}
-            breakRemainingSec={breakRemainingSec}
-            breakTotalSec={breakTotalSec}
-            onAcceptBreak={handleAcceptBreak}
-            onDismissSuggestion={onDismissRefreshSuggestion}
-            onEndBreak={handleEndBreak}
-            onClosePanel={handleCloseSidePanel}
+      {/* M-6: サマリー表示時も下の動画・クイズ/要約パネルをアンマウントせず履歴・音量・小窓位置を保持 */}
+      {showSummaryOverlay && (
+        <div className="flex-1 min-h-0 flex flex-col">
+          <SessionSummaryView
+            logs={summaryLogs}
+            summary={sessionSummary}
+            isSummaryLoading={isSummaryLoading}
+            onExportCsv={onExportCsv}
+            onJumpToTimestamp={handleJumpFromSummary}
+            onRestartLecture={handleRestartLecture}
           />
+        </div>
+      )}
+
+      {/* メイン 2ペイン（左: 黒帯なし動画＋同幅集中度グラフ / 右: リフレッシュ提案・休憩タイマー・クイズ・要約パネル開閉可） */}
+      <div
+        aria-hidden={showSummaryOverlay}
+        inert={showSummaryOverlay}
+        className={
+          showSummaryOverlay
+            ? "hidden"
+            : "flex-1 min-h-0 w-full max-w-[1600px] mx-auto px-3 sm:px-5 py-3 flex flex-col gap-3 lg:overflow-hidden"
+        }
+      >
+        <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-3.5 lg:overflow-hidden">
+          <div
+            ref={leftColumnRef}
+            className="flex-1 min-w-0 lg:h-full lg:min-h-0 flex flex-col items-center justify-start"
+          >
+            <div
+              style={
+                fittedColumnWidth
+                  ? { width: `${fittedColumnWidth}px`, maxWidth: "100%" }
+                  : undefined
+              }
+              className="w-full flex flex-col gap-2"
+            >
+              <VideoLecturePlayer
+                cameraStream={cameraStream}
+                phase={phase}
+                elapsedSec={elapsedSec}
+                isModelReady={isModelReady}
+                isCameraPaused={isCameraPaused}
+                pauseRemainingSec={pauseRemainingSec}
+                isFaceDetected={isFaceDetected}
+                calibrationRemainingSec={calibrationRemainingSec}
+                isBreakActive={effectiveBreakActive}
+                isSidePanelOpen={effectiveSidePanelOpen}
+                videoAspect={videoAspect}
+                seekRequest={seekRequest}
+                disconnectNonce={disconnectNonce}
+                onVideoAspectChange={setVideoAspect}
+                onLectureVideoElement={onLectureVideoElement}
+                onPrepareCamera={onPrepareCamera}
+                onStopCameraPreview={onStopCameraPreview}
+                onStartWithCalibration={onStartSession}
+                onPauseSession={onPauseSession}
+                onResumeSession={onResumeSession}
+                onToggleSidePanel={handleToggleSidePanel}
+                onTimeUpdateSec={handleVideoTimeUpdate}
+                onVideoEnded={handleFinishLecture}
+              />
+
+              {/* 動画と同じ横幅に揃う折りたたみ可能な集中度推移グラフ & スコア [%]（顔検出率低下はグラフ上レイヤー表示） */}
+              <AssistConcentrationPanel
+                data={chartHistory}
+                latestPrediction={latestPrediction}
+                isWaitingForScore={
+                  latestPrediction === null &&
+                  (hasLectureStarted ||
+                    phase === "connecting" ||
+                    phase === "calibrating")
+                }
+                faceRateWarning={faceRateWarning}
+                isOpen={isChartOpen}
+                onToggle={() => setIsChartOpen((open) => !open)}
+              />
+            </div>
+          </div>
+
+          <div
+            className={
+              effectiveSidePanelOpen
+                ? "w-full lg:w-[360px] xl:w-[400px] shrink-0 lg:h-full lg:min-h-0 min-h-[380px]"
+                : "hidden"
+            }
+          >
+            <AssistChatPanel
+              key={`${sessionGeneration}-${disconnectNonce}`}
+              currentTimeSec={currentVideoSec}
+              maxReachedSec={maxReachedVideoSec}
+              hasLectureStarted={hasLectureStarted}
+              sessionId={sessionId}
+              getIdToken={getIdToken}
+              connectionNotice={connectionNotice}
+              isFaceMissing={isFaceMissing}
+              refreshSuggestion={refreshSuggestion}
+              isBreakActive={effectiveBreakActive}
+              breakRemainingSec={breakRemainingSec}
+              breakTotalSec={breakTotalSec}
+              onAcceptBreak={handleAcceptBreak}
+              onDismissSuggestion={onDismissRefreshSuggestion}
+              onEndBreak={handleEndBreak}
+              onClosePanel={handleCloseSidePanel}
+            />
+          </div>
         </div>
       </div>
     </div>

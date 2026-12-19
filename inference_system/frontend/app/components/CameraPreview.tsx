@@ -73,15 +73,18 @@ export default function CameraPreview({
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const lectureCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  // 左半分の講義動画モニターへ Assist の単一 <video> フレームをミラー描画（音声重複・AbortError ゼロ）
+  // 左半分の講義動画モニターへ Assist の単一 <video> フレームを差分・間引き描画（音声重複・AbortError ゼロ、MediaPipe 競合抑制）
   useEffect(() => {
     let rafId = 0;
     let lastMetaAt = 0;
+    let lastDrawAt = 0;
+    let lastDrawnVideoTime = -1;
+    let hasDrawnOnce = false;
 
     const tick = (now: number) => {
       const canvas = lectureCanvasRef.current;
       const video = lectureVideoEl;
-      let hasFrame = false;
+      let hasFrame = hasDrawnOnce;
 
       if (
         canvas &&
@@ -90,29 +93,42 @@ export default function CameraPreview({
         video.videoWidth > 0 &&
         video.videoHeight > 0
       ) {
-        const ctx = canvas.getContext("2d");
-        if (ctx) {
-          const cw = canvas.width;
-          const ch = canvas.height;
-          ctx.fillStyle = "#18181B";
-          ctx.fillRect(0, 0, cw, ch);
+        const curTime = video.currentTime;
+        const needsDraw =
+          !hasDrawnOnce ||
+          (curTime !== lastDrawnVideoTime && now - lastDrawAt >= 50);
+        if (needsDraw) {
+          const ctx = canvas.getContext("2d");
+          if (ctx) {
+            const cw = canvas.width;
+            const ch = canvas.height;
+            ctx.fillStyle = "#18181B";
+            ctx.fillRect(0, 0, cw, ch);
 
-          const vAspect = video.videoWidth / video.videoHeight;
-          const cAspect = cw / ch;
-          let drawW = cw;
-          let drawH = ch;
-          let drawX = 0;
-          let drawY = 0;
-          if (vAspect > cAspect) {
-            drawH = cw / vAspect;
-            drawY = (ch - drawH) / 2;
-          } else {
-            drawW = ch * vAspect;
-            drawX = (cw - drawW) / 2;
+            const vAspect = video.videoWidth / video.videoHeight;
+            const cAspect = cw / ch;
+            let drawW = cw;
+            let drawH = ch;
+            let drawX = 0;
+            let drawY = 0;
+            if (vAspect > cAspect) {
+              drawH = cw / vAspect;
+              drawY = (ch - drawH) / 2;
+            } else {
+              drawW = ch * vAspect;
+              drawX = (cw - drawW) / 2;
+            }
+            ctx.drawImage(video, drawX, drawY, drawW, drawH);
+            lastDrawnVideoTime = curTime;
+            lastDrawAt = now;
+            hasDrawnOnce = true;
+            hasFrame = true;
           }
-          ctx.drawImage(video, drawX, drawY, drawW, drawH);
-          hasFrame = true;
         }
+      } else {
+        hasFrame = false;
+        hasDrawnOnce = false;
+        lastDrawnVideoTime = -1;
       }
 
       if (now - lastMetaAt >= 250) {
@@ -468,9 +484,10 @@ export default function CameraPreview({
               <button
                 type="button"
                 onClick={onPauseStop}
-                className="min-h-[44px] lg:min-h-[30px] lg:h-[30px] px-4 rounded-[4px] text-[12px] font-medium bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[#B91C1C] border border-[#FECACA] transition cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#B91C1C]"
+                disabled={phase === "connecting"}
+                className="min-h-[44px] lg:min-h-[30px] lg:h-[30px] px-4 rounded-[4px] text-[12px] font-medium bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[#B91C1C] border border-[#FECACA] disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#B91C1C]"
               >
-                停止
+                {phase === "connecting" ? "接続中..." : "停止"}
               </button>
             )}
 
@@ -527,12 +544,12 @@ export default function CameraPreview({
         className="m-auto w-[min(100%-2rem,28rem)] rounded-[4px] border border-[#E4E2DC] bg-[#FFFFFF] p-6 text-[#18181B]"
       >
         <div className="space-y-3">
-          <h1
+          <h2
             id="restart-confirm-title"
             className="font-display text-lg font-bold text-[#18181B]"
           >
             前回データを保存して新規開始しますか？
-          </h1>
+          </h2>
           <p className="text-xs text-[#44403C] leading-relaxed">
             未保存のログが{" "}
             <span className="font-mono font-semibold tabular-nums text-[#18181B]">

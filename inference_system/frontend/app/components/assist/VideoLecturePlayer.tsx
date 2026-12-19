@@ -89,6 +89,7 @@ export default function VideoLecturePlayer({
   const prevPhaseRef = useRef<SessionPhase>(phase);
   const prevBreakRef = useRef<boolean>(isBreakActive);
   const lastHandledDisconnectRef = useRef<number>(disconnectNonce);
+  const lastHandledSeekNonceRef = useRef<number | null>(null);
   const hasStartedLectureRef = useRef(false);
   const lastNonZeroVolumeRef = useRef(1);
   const hideControlsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
@@ -130,6 +131,8 @@ export default function VideoLecturePlayer({
       const cam = miniCamRef.current;
       if (!cam) return;
       const stageRect = stage.getBoundingClientRect();
+      // M-7: 開発者モード切替時の 1x1px 退避状態ではドラッグ済み座標を潰さない
+      if (stageRect.width < 100 || stageRect.height < 100) return;
       const camRect = cam.getBoundingClientRect();
       const maxX = Math.max(0, stageRect.width - camRect.width);
       const maxY = Math.max(0, stageRect.height - camRect.height);
@@ -325,16 +328,15 @@ export default function VideoLecturePlayer({
     }
   }, [isBreakActive, phase, safePauseLecture, safePlayLecture]);
 
-  // リフレッシュ休憩モーダルの開始・終了に連動して動画を一時停止／再開
+  // リフレッシュ休憩開始時に動画を確実に一時停止
+  // （休憩終了後の再生再開は resumeSession のカメラ再起動＆WS再開完了に伴う phase 遷移 useEffect へ一本化）
   useEffect(() => {
     const wasBreak = prevBreakRef.current;
     prevBreakRef.current = isBreakActive;
     if (!wasBreak && isBreakActive) {
       void safePauseLecture();
-    } else if (wasBreak && !isBreakActive && hasStartedLectureRef.current) {
-      void safePlayLecture();
     }
-  }, [isBreakActive, safePauseLecture, safePlayLecture]);
+  }, [isBreakActive, safePauseLecture]);
 
   // ブラウザの別タブ・別ページへ切り替わったときは動画を確実に一時停止
   // （※アプリ内の「アシスト」↔「開発者モード」タブ切替では止めない）
@@ -355,9 +357,12 @@ export default function VideoLecturePlayer({
     };
   }, [safePauseLecture]);
 
-  // 外部からのシーク要求（復習タイムスタンプクリック等）
+  // 外部からのシーク要求（復習タイムスタンプクリック等・各 nonce を 1 回のみ消費）
   useEffect(() => {
-    if (!seekRequest) return;
+    if (!seekRequest || seekRequest.nonce === lastHandledSeekNonceRef.current) {
+      return;
+    }
+    lastHandledSeekNonceRef.current = seekRequest.nonce;
     const video = lectureVideoRef.current;
     const clamped = Math.max(
       0,
@@ -893,7 +898,13 @@ export default function VideoLecturePlayer({
                 {formatShortMmSs(seekHover ? seekHover.sec : currentTime)}
               </div>
             )}
-            <div className="w-full h-1 group-hover:h-1.5 transition-all rounded-full bg-white/30 overflow-hidden">
+            <div
+              className={`w-full h-1 group-hover:h-1.5 transition-all rounded-full bg-white/30 overflow-hidden ${
+                isSeekFocused
+                  ? "outline-2 outline-offset-2 outline-[#2DD4BF]"
+                  : ""
+              }`}
+            >
               <div
                 className="h-full bg-[#2DD4BF] rounded-full"
                 style={{ width: `${progressPct}%` }}
@@ -901,12 +912,17 @@ export default function VideoLecturePlayer({
             </div>
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3 h-3 rounded-full bg-[#2DD4BF] opacity-0 group-hover:opacity-100 transition-opacity"
+              className={`pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3 h-3 rounded-full bg-[#2DD4BF] transition-opacity ${
+                isSeekFocused
+                  ? "opacity-100"
+                  : "opacity-0 group-hover:opacity-100"
+              }`}
               style={{ left: `${progressPct}%` }}
             />
             <input
               type="range"
               aria-label="講義動画の再生位置"
+              aria-valuetext={`${formatShortMmSs(currentTime)} / ${formatShortMmSs(duration)}`}
               min={0}
               max={Math.max(1, Math.floor(duration))}
               step={1}
@@ -1012,7 +1028,18 @@ export default function VideoLecturePlayer({
               </button>
 
               <div className="relative w-20 h-5 flex items-center">
-                <div className="w-full h-1 rounded-full bg-white/30 overflow-hidden">
+                <input
+                  type="range"
+                  aria-label="音量"
+                  aria-valuetext={`${volumePct}%`}
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  value={effectiveVolume}
+                  onChange={handleVolumeChange}
+                  className="peer absolute inset-0 z-10 w-full h-full opacity-0 cursor-pointer"
+                />
+                <div className="w-full h-1 rounded-full bg-white/30 overflow-hidden peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[#2DD4BF]">
                   <div
                     className="h-full bg-white rounded-full"
                     style={{ width: `${volumePct}%` }}
@@ -1020,18 +1047,8 @@ export default function VideoLecturePlayer({
                 </div>
                 <div
                   aria-hidden="true"
-                  className="pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2.5 h-2.5 rounded-full bg-white"
+                  className="pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2.5 h-2.5 rounded-full bg-white peer-focus-visible:ring-2 peer-focus-visible:ring-[#2DD4BF]"
                   style={{ left: `${volumePct}%` }}
-                />
-                <input
-                  type="range"
-                  aria-label="音量"
-                  min={0}
-                  max={1}
-                  step={0.01}
-                  value={effectiveVolume}
-                  onChange={handleVolumeChange}
-                  className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
                 />
               </div>
             </div>

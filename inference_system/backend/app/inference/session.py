@@ -46,6 +46,7 @@ class SessionConfig:
     stride_sec: float = 1.0
     target_fs: float = 50.0
     buffer_max_sec: float = 65.0
+    max_buffer_frames: int = 4000
     ema_alpha: float = 0.5
     threshold: float = 0.5175
     face_missing_reset_sec: float = 5.0
@@ -112,15 +113,18 @@ class InferenceSession:
         self.is_paused: bool = False
         self.paused_at_wall: Optional[float] = None
         self.paused_at_stream_sec: Optional[float] = None
+        self._paused_before_first_frame: bool = False
         self.total_paused_ms: float = 0.0
         self.pause_intervals: list[tuple[float, float]] = []
 
         # Face-missing EMA reset tracking (only advances while camera is ON / unpaused)
         self.face_missing_since_sec: Optional[float] = None
         self._ema_reset_in_current_gap: bool = False
-        # M-1: Thread-safe lock + reset epoch guarding predictor across event loop & worker thread
+        # M-1 / H-6: Thread-safe lock + reset/lifecycle epochs guarding predictor across event loop & worker thread
         self._predictor_lock = threading.Lock()
         self._ema_reset_epoch: int = 0
+        self._lifecycle_epoch: int = 0
+        self._is_finished: bool = False
 
         # Cadence control
         self.last_infer_active_sec: Optional[float] = None
@@ -178,12 +182,37 @@ class InferenceSession:
 
         return self._last_frame_stream_sec if self._last_frame_stream_sec is not None else 0.0
 
+    @property
+    def lifecycle_epoch(self) -> int:
+        with self._predictor_lock:
+            return self._lifecycle_epoch
+
+    @property
+    def is_finished(self) -> bool:
+        with self._predictor_lock:
+            return self._is_finished
+
+    def mark_finished(self) -> int:
+        """Mark session finished and bump lifecycle epoch to discard in-flight steps."""
+        with self._predictor_lock:
+            self._is_finished = True
+            self._lifecycle_epoch += 1
+            return self._lifecycle_epoch
+
     def pause(self, timestamp_ms: Optional[float] = None) -> StatusMessage:
         """Pause inference while preserving ring buffer, Welford statistics, and EMA state."""
         if not self.is_paused:
-            self.is_paused = True
+            with self._predictor_lock:
+                self.is_paused = True
+                self._lifecycle_epoch += 1
             self.paused_at_wall = self.clock()
-            self.paused_at_stream_sec = self._resolve_control_stream_sec(timestamp_ms)
+            # H-5: Do not record pause_intervals/total_paused_ms before any frame has arrived
+            self._paused_before_first_frame = self._first_stream_time_sec is None
+            self.paused_at_stream_sec = (
+                None
+                if self._paused_before_first_frame
+                else self._resolve_control_stream_sec(timestamp_ms)
+            )
             # Explicit pause does not advance camera-ON face-missing streak.
             self.face_missing_since_sec = None
             self._ema_reset_in_current_gap = False
@@ -192,18 +221,22 @@ class InferenceSession:
     def resume(self, timestamp_ms: Optional[float] = None) -> StatusMessage:
         """Resume inference from pause, recording excluded interval without resetting state."""
         if self.is_paused:
-            resume_stream_sec = self._resolve_control_stream_sec(timestamp_ms)
-            pause_start = (
-                self.paused_at_stream_sec
-                if self.paused_at_stream_sec is not None
-                else resume_stream_sec
-            )
-            if resume_stream_sec > pause_start:
-                self.pause_intervals.append((pause_start, resume_stream_sec))
-                self.total_paused_ms += (resume_stream_sec - pause_start) * 1000.0
-            self.is_paused = False
+            if not self._paused_before_first_frame:
+                resume_stream_sec = self._resolve_control_stream_sec(timestamp_ms)
+                pause_start = (
+                    self.paused_at_stream_sec
+                    if self.paused_at_stream_sec is not None
+                    else resume_stream_sec
+                )
+                if resume_stream_sec > pause_start:
+                    self.pause_intervals.append((pause_start, resume_stream_sec))
+                    self.total_paused_ms += (resume_stream_sec - pause_start) * 1000.0
+            with self._predictor_lock:
+                self.is_paused = False
+                self._lifecycle_epoch += 1
             self.paused_at_wall = None
             self.paused_at_stream_sec = None
+            self._paused_before_first_frame = False
             self.face_missing_since_sec = None
             self._ema_reset_in_current_gap = False
         return StatusMessage(status="resumed", total_paused_ms=self.total_paused_ms)
@@ -238,10 +271,12 @@ class InferenceSession:
                     self._ema_reset_in_current_gap = True
 
     def _trim_ring_buffer(self) -> float:
-        """Retain up to ``buffer_max_sec`` of active timeline frames cleanly.
+        """Retain up to ``buffer_max_sec`` and ``max_buffer_frames`` of active timeline frames.
 
         Returns the current active elapsed span across the retained ring buffer.
         """
+        max_frames = max(100, int(self.config.max_buffer_frames))
+
         if len(self.frames) < 2:
             return 0.0
 
@@ -250,6 +285,8 @@ class InferenceSession:
             newest_t = float(self.frames[-1]["time"])
             cutoff_t = newest_t - self.config.buffer_max_sec
             while len(self.frames) > 2 and float(self.frames[0]["time"]) < cutoff_t:
+                self.frames.popleft()
+            while len(self.frames) > max_frames:
                 self.frames.popleft()
             return max(0.0, newest_t - float(self.frames[0]["time"]))
 
@@ -260,24 +297,33 @@ class InferenceSession:
         )
         keep_mask, active_times = build_active_timeline(raw_times, self.pause_intervals)
         if len(active_times) < 2:
+            while len(self.frames) > max_frames:
+                self.frames.popleft()
             return 0.0
 
         active_span = float(active_times[-1] - active_times[0])
         if active_span <= self.config.buffer_max_sec:
+            while len(self.frames) > max_frames:
+                self.frames.popleft()
             return active_span
 
         cutoff_active = float(active_times[-1] - self.config.buffer_max_sec)
         first_keep_active_idx = int(np.searchsorted(active_times, cutoff_active, side="left"))
         kept_raw_indices = np.flatnonzero(keep_mask)
         if first_keep_active_idx >= len(kept_raw_indices):
+            while len(self.frames) > max_frames:
+                self.frames.popleft()
             return active_span
 
         cutoff_raw_time = float(raw_times[kept_raw_indices[first_keep_active_idx]])
         while self.frames and float(self.frames[0]["time"]) < cutoff_raw_time:
             self.frames.popleft()
+        while len(self.frames) > max_frames:
+            self.frames.popleft()
         # Prune pause intervals that ended completely before the retained buffer window.
+        earliest_raw = float(self.frames[0]["time"]) if self.frames else cutoff_raw_time
         self.pause_intervals = [
-            (s, e) for (s, e) in self.pause_intervals if e > cutoff_raw_time
+            (s, e) for (s, e) in self.pause_intervals if e > earliest_raw
         ]
         return float(active_times[-1] - active_times[first_keep_active_idx])
 
@@ -395,6 +441,7 @@ class InferenceSession:
         ]
         with self._predictor_lock:
             ema_reset_epoch = self._ema_reset_epoch
+            lifecycle_epoch = self._lifecycle_epoch
         return {
             "frames": frames_copy,
             "flat_rows": flat_rows,
@@ -403,6 +450,7 @@ class InferenceSession:
             "pause_intervals": list(self.pause_intervals),
             "cum_active_sec": cum_active_sec,
             "ema_reset_epoch": ema_reset_epoch,
+            "lifecycle_epoch": lifecycle_epoch,
         }
 
     def finish_step_from_preprocess(
@@ -411,12 +459,24 @@ class InferenceSession:
         cum_active_sec: float,
         t_start: float,
         snapshot_ema_reset_epoch: Optional[int] = None,
-    ) -> WarmupMessage | WarningMessage | PredictionMessage | ErrorMessage:
+        snapshot_lifecycle_epoch: Optional[int] = None,
+    ) -> Optional[WarmupMessage | WarningMessage | PredictionMessage | ErrorMessage]:
         """Complete stateful ONNX/RF/XGB/Meta inference from a PreprocessResult."""
+        with self._predictor_lock:
+            if (
+                self._is_finished
+                or self.is_paused
+                or (
+                    snapshot_lifecycle_epoch is not None
+                    and self._lifecycle_epoch != snapshot_lifecycle_epoch
+                )
+            ):
+                return None
+
         if pre.warning_code == "LOW_FACE_DETECTION_RATE":
             return WarningMessage(
                 code="LOW_FACE_DETECTION_RATE",
-                message="直近ウィンドウ内の顔検出率が低下しています",
+                message="顔検出率が低下しています",
             )
 
         if not pre.ready_visual:
@@ -425,8 +485,17 @@ class InferenceSession:
                 required_sec=self.config.window_sec,
             )
 
-        # M-1: Guard stateful Welford/EMA prediction against concurrent reset_ema() on event loop.
+        # M-1 / H-6: Guard stateful Welford/EMA prediction against pause/resume/finish and reset_ema().
         with self._predictor_lock:
+            if (
+                self._is_finished
+                or self.is_paused
+                or (
+                    snapshot_lifecycle_epoch is not None
+                    and self._lifecycle_epoch != snapshot_lifecycle_epoch
+                )
+            ):
+                return None
             pred: PredictionOutput = self.predictor.predict(pre)
             if (
                 snapshot_ema_reset_epoch is not None
@@ -478,7 +547,7 @@ class InferenceSession:
     def step_from_snapshot(
         self,
         snapshot: Mapping[str, Any],
-    ) -> WarmupMessage | WarningMessage | PredictionMessage | ErrorMessage:
+    ) -> Optional[WarmupMessage | WarningMessage | PredictionMessage | ErrorMessage]:
         """Run preprocessing + ONNX/model inference on a previously captured snapshot."""
         t_start = time.perf_counter()
         cum_active_sec = float(snapshot["cum_active_sec"])
@@ -504,11 +573,12 @@ class InferenceSession:
             cum_active_sec,
             t_start,
             snapshot_ema_reset_epoch=snapshot.get("ema_reset_epoch"),
+            snapshot_lifecycle_epoch=snapshot.get("lifecycle_epoch"),
         )
 
     def step(
         self,
-    ) -> WarmupMessage | WarningMessage | PredictionMessage | ErrorMessage:
+    ) -> Optional[WarmupMessage | WarningMessage | PredictionMessage | ErrorMessage]:
         """Run preprocessing + ONNX/model inference on current ring buffer synchronously.
 
         Designed to be invoked inside ``asyncio.to_thread`` from the WebSocket loop.

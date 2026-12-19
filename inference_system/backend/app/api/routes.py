@@ -50,6 +50,12 @@ logger = logging.getLogger(__name__)
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG_PATH = BACKEND_DIR / "config.yaml"
 
+# H-9: Hard WebSocket message size and concurrency caps
+MAX_AUTH_TEXT_BYTES = 16 * 1024
+MAX_WS_TEXT_BYTES = 2 * 1024 * 1024
+DEFAULT_MAX_WS_CONNECTIONS = 100
+DEFAULT_MAX_WS_CONNECTIONS_PER_UID = 5
+
 
 def load_backend_config(config_path: Optional[Path] = None) -> dict[str, Any]:
     """Load YAML inference config and apply environment variable overrides."""
@@ -154,6 +160,7 @@ def _build_session_config(cfg: dict[str, Any]) -> SessionConfig:
         stride_sec=float(inf.get("stride_sec", 1.0)),
         target_fs=float(inf.get("target_fs", 50.0)),
         buffer_max_sec=float(inf.get("buffer_max_sec", 65.0)),
+        max_buffer_frames=int(inf.get("max_buffer_frames", 4000)),
         ema_alpha=float(inf.get("ema_alpha", 0.5)),
         threshold=float(inf.get("threshold", 0.5175)),
         face_missing_reset_sec=float(inf.get("face_missing_reset_sec", 5.0)),
@@ -193,6 +200,8 @@ def create_app(
         )
         application.state.preprocess_workers = resolved_workers
         application.state.preprocess_pool = None
+        application.state.active_ws_total = 0
+        application.state.active_ws_by_uid = {}
         if token_verifier is not None:
             application.state.token_verifier = token_verifier
         else:
@@ -213,19 +222,29 @@ def create_app(
         lifespan=lifespan,
     )
 
-    allowed_origins = cfg.get("auth", {}).get("allowed_origins") or ["*"]
-    allow_credentials = "*" not in allowed_origins
-    if not allow_credentials and cfg.get("auth", {}).get("require_firebase_auth", True):
+    raw_allowed = cfg.get("auth", {}).get("allowed_origins")
+    allowed_origins: list[str] = (
+        [str(o).strip() for o in raw_allowed if str(o).strip()]
+        if isinstance(raw_allowed, list)
+        else []
+    )
+    require_auth_cfg = bool(cfg.get("auth", {}).get("require_firebase_auth", True))
+    if not allowed_origins:
+        logger.warning(
+            "CORS/WebSocket allowed_origins is empty; failing closed (all cross-origin/WS requests will be rejected)."
+        )
+    elif "*" in allowed_origins and require_auth_cfg:
         logger.warning(
             "CORS allowed_origins contains '*' while Firebase auth is enabled; "
             "set explicit ALLOWED_ORIGINS in production."
         )
+    allow_credentials = bool(allowed_origins) and "*" not in allowed_origins
     application.add_middleware(
         CORSMiddleware,
         allow_origins=allowed_origins,
         allow_credentials=allow_credentials,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_methods=["GET", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type"],
     )
 
     @application.get("/health", response_model=HealthResponse)
@@ -245,34 +264,56 @@ def create_app(
     async def ws_infer(websocket: WebSocket) -> None:
         app_cfg: dict[str, Any] = getattr(application.state, "config", cfg)
         auth_cfg = app_cfg.get("auth", {})
-        allowed = auth_cfg.get("allowed_origins", [])
-        origin = websocket.headers.get("origin")
-        if origin and allowed and "*" not in allowed and origin not in allowed:
-            await websocket.close(code=4003, reason="Origin not allowed")
-            return
+        raw_allowed_ws = auth_cfg.get("allowed_origins")
+        allowed = (
+            [str(o).strip() for o in raw_allowed_ws if str(o).strip()]
+            if isinstance(raw_allowed_ws, list)
+            else []
+        )
+        origin = (websocket.headers.get("origin") or "").strip()
+        # H-9: Fail closed when allowed_origins is empty or Origin header is missing/unlisted
+        if "*" not in allowed:
+            if not allowed or not origin or origin not in allowed:
+                await websocket.close(code=4003, reason="Origin not allowed")
+                return
 
         await websocket.accept()
 
         require_auth = bool(auth_cfg.get("require_firebase_auth", True))
+        allow_query_token = bool(auth_cfg.get("allow_query_token", False))
         verifier: Callable[[str], dict[str, Any]] = getattr(
             application.state, "token_verifier", default_firebase_token_verifier
         )
         uid = "anonymous"
 
-        token = websocket.query_params.get("token")
+        token = websocket.query_params.get("token") if allow_query_token else None
         if require_auth and not token:
             try:
                 raw_auth = await asyncio.wait_for(websocket.receive_text(), timeout=5.0)
+                if len(raw_auth.encode("utf-8")) > MAX_AUTH_TEXT_BYTES:
+                    await websocket.send_json(
+                        ErrorMessage(
+                            code="MESSAGE_TOO_LARGE",
+                            message="Authentication payload exceeds size limit.",
+                        ).model_dump()
+                    )
+                    await websocket.close(code=1009, reason="Message too big")
+                    return
                 auth_msg = AuthMessage.model_validate(json.loads(raw_auth))
                 token = auth_msg.token
+            except WebSocketDisconnect:
+                return
             except (asyncio.TimeoutError, ValidationError, ValueError, Exception):
-                await websocket.send_json(
-                    ErrorMessage(
-                        code="UNAUTHORIZED",
-                        message="Missing authentication token.",
-                    ).model_dump()
-                )
-                await websocket.close(code=4001, reason="Unauthorized")
+                try:
+                    await websocket.send_json(
+                        ErrorMessage(
+                            code="UNAUTHORIZED",
+                            message="Missing authentication token.",
+                        ).model_dump()
+                    )
+                    await websocket.close(code=4001, reason="Unauthorized")
+                except (WebSocketDisconnect, RuntimeError):
+                    pass
                 return
 
         if require_auth:
@@ -282,17 +323,58 @@ def create_app(
                 if not uid:
                     raise ValueError("Token payload missing uid")
             except Exception:
+                try:
+                    await websocket.send_json(
+                        ErrorMessage(
+                            code="UNAUTHORIZED",
+                            message="Invalid or expired Firebase ID token.",
+                        ).model_dump()
+                    )
+                    await websocket.close(code=4001, reason="Unauthorized")
+                except (WebSocketDisconnect, RuntimeError):
+                    pass
+                return
+
+        # H-9: Enforce global & per-UID active WebSocket connection limits
+        max_ws_total = int(
+            auth_cfg.get("max_ws_connections", DEFAULT_MAX_WS_CONNECTIONS)
+        )
+        max_ws_per_uid = int(
+            auth_cfg.get("max_ws_connections_per_uid", DEFAULT_MAX_WS_CONNECTIONS_PER_UID)
+        )
+        active_total: int = int(getattr(application.state, "active_ws_total", 0))
+        active_by_uid: dict[str, int] = getattr(
+            application.state, "active_ws_by_uid", {}
+        )
+        uid_count = active_by_uid.get(uid, 0)
+        if active_total >= max_ws_total or uid_count >= max_ws_per_uid:
+            try:
                 await websocket.send_json(
                     ErrorMessage(
-                        code="UNAUTHORIZED",
-                        message="Invalid or expired Firebase ID token.",
+                        code="TOO_MANY_CONNECTIONS",
+                        message="Maximum concurrent connections exceeded.",
                     ).model_dump()
                 )
-                await websocket.close(code=4001, reason="Unauthorized")
-                return
+                await websocket.close(code=1013, reason="Too many connections")
+            except (WebSocketDisconnect, RuntimeError):
+                pass
+            return
+
+        application.state.active_ws_total = active_total + 1
+        active_by_uid[uid] = uid_count + 1
+        application.state.active_ws_by_uid = active_by_uid
+        slot_acquired = True
 
         bundle: Optional[ModelBundle] = getattr(application.state, "bundle", None)
         if bundle is None:
+            application.state.active_ws_total = max(
+                0, int(getattr(application.state, "active_ws_total", 1)) - 1
+            )
+            rem_uid = active_by_uid.get(uid, 1) - 1
+            if rem_uid <= 0:
+                active_by_uid.pop(uid, None)
+            else:
+                active_by_uid[uid] = rem_uid
             await websocket.send_json(
                 ErrorMessage(
                     code="MODEL_NOT_LOADED",
@@ -341,14 +423,29 @@ def create_app(
             target_coordinator: SessionCoordinator,
             snapshot: dict[str, Any],
         ) -> None:
+            step_epoch = snapshot.get("lifecycle_epoch")
             try:
                 pool = await _get_preprocess_pool()
                 outbound_messages = await target_coordinator.run_inference_step(
                     snapshot=snapshot,
                     pool=pool,
                 )
-                for msg in outbound_messages:
-                    await _send_json_safe(msg.model_dump())
+                if not outbound_messages:
+                    return
+                # H-6: Atomically verify lifecycle epoch + send under send_lock to prevent
+                # out-of-order predictions/suggestions after pause or finish_session.
+                async with send_lock:
+                    if (
+                        target_coordinator.is_paused
+                        or target_coordinator.is_finished
+                        or (
+                            step_epoch is not None
+                            and target_coordinator.lifecycle_epoch != step_epoch
+                        )
+                    ):
+                        return
+                    for msg in outbound_messages:
+                        await websocket.send_json(msg.model_dump())
             except asyncio.CancelledError:
                 raise
             except (WebSocketDisconnect, RuntimeError):
@@ -359,7 +456,7 @@ def create_app(
                     await _send_json_safe(
                         ErrorMessage(
                             code="INFERENCE_ERROR",
-                            message=f"Inference step failed: {exc}",
+                            message="Inference step failed.",
                         ).model_dump()
                     )
                 except Exception:
@@ -385,23 +482,46 @@ def create_app(
                     )
                 except asyncio.TimeoutError:
                     if coordinator.is_pause_timed_out():
-                        await _send_json_safe(
-                            ErrorMessage(
-                                code="PAUSE_TIMEOUT",
-                                message="Paused session exceeded maximum timeout (300s).",
-                            ).model_dump()
-                        )
-                        await websocket.close(code=4008, reason="Pause timeout")
+                        async with send_lock:
+                            await websocket.send_json(
+                                ErrorMessage(
+                                    code="PAUSE_TIMEOUT",
+                                    message=f"Paused session exceeded maximum timeout ({int(scfg.pause_timeout_sec)}s).",
+                                ).model_dump()
+                            )
+                            await websocket.close(code=4008, reason="Pause timeout")
                         break
                     continue
 
+                if len(raw_text.encode("utf-8")) > MAX_WS_TEXT_BYTES:
+                    async with send_lock:
+                        await websocket.send_json(
+                            ErrorMessage(
+                                code="MESSAGE_TOO_LARGE",
+                                message="WebSocket message exceeds maximum allowed size.",
+                            ).model_dump()
+                        )
+                        await websocket.close(code=1009, reason="Message too big")
+                    break
+
+                if coordinator.is_pause_timed_out():
+                    async with send_lock:
+                        await websocket.send_json(
+                            ErrorMessage(
+                                code="PAUSE_TIMEOUT",
+                                message=f"Paused session exceeded maximum timeout ({int(scfg.pause_timeout_sec)}s).",
+                            ).model_dump()
+                        )
+                        await websocket.close(code=4008, reason="Pause timeout")
+                    break
+
                 try:
                     payload = json.loads(raw_text)
-                except json.JSONDecodeError as exc:
+                except json.JSONDecodeError:
                     await _send_json_safe(
                         ErrorMessage(
                             code="INVALID_JSON",
-                            message=f"Malformed JSON payload: {exc}",
+                            message="Malformed JSON payload.",
                         ).model_dump()
                     )
                     continue
@@ -409,6 +529,14 @@ def create_app(
                 msg_type = payload.get("type") if isinstance(payload, dict) else None
                 try:
                     if msg_type == "auth":
+                        continue
+                    elif msg_type == "ping":
+                        msg = PingMessage.model_validate(payload)
+                        await _send_json_safe(
+                            PongMessage(timestamp_ms=msg.timestamp_ms).model_dump()
+                        )
+                    elif coordinator.is_finished:
+                        # H-6: Ignore late frames/control messages once finish_session has run
                         continue
                     elif msg_type == "calibration":
                         msg = CalibrationMessage.model_validate(payload)
@@ -432,41 +560,39 @@ def create_app(
                             )
                     elif msg_type == "pause":
                         msg = PauseMessage.model_validate(payload)
-                        status_msg = coordinator.pause(timestamp_ms=msg.timestamp_ms)
-                        await _send_json_safe(status_msg.model_dump())
+                        async with send_lock:
+                            status_msg = coordinator.pause(
+                                timestamp_ms=msg.timestamp_ms,
+                                reason=msg.reason,
+                            )
+                            await websocket.send_json(status_msg.model_dump())
                     elif msg_type == "resume":
                         msg = ResumeMessage.model_validate(payload)
-                        if coordinator.is_pause_timed_out():
-                            await _send_json_safe(
-                                ErrorMessage(
-                                    code="PAUSE_TIMEOUT",
-                                    message="Paused session exceeded maximum timeout (300s).",
-                                ).model_dump()
-                            )
-                            await websocket.close(code=4008, reason="Pause timeout")
-                            break
-                        status_msg = coordinator.resume(timestamp_ms=msg.timestamp_ms)
-                        await _send_json_safe(status_msg.model_dump())
+                        async with send_lock:
+                            status_msg = coordinator.resume(timestamp_ms=msg.timestamp_ms)
+                            await websocket.send_json(status_msg.model_dump())
                     elif msg_type == "finish_session":
                         msg = FinishSessionMessage.model_validate(payload)
                         # Wait briefly for any in-flight inference step to settle
-                        # so final prediction is reflected in summary stats.
+                        # so final prediction is reflected in summary stats; cancel on timeout.
                         if inference_task is not None and not inference_task.done():
                             try:
                                 await asyncio.wait_for(
                                     asyncio.shield(inference_task), timeout=2.0
                                 )
+                            except asyncio.TimeoutError:
+                                inference_task.cancel()
+                                try:
+                                    await inference_task
+                                except (asyncio.CancelledError, Exception):
+                                    pass
                             except Exception:
                                 pass
-                        summary_msg = coordinator.finish_session(
-                            active_duration_sec=msg.active_duration_sec
-                        )
-                        await _send_json_safe(summary_msg.model_dump())
-                    elif msg_type == "ping":
-                        msg = PingMessage.model_validate(payload)
-                        await _send_json_safe(
-                            PongMessage(timestamp_ms=msg.timestamp_ms).model_dump()
-                        )
+                        async with send_lock:
+                            summary_msg = coordinator.finish_session(
+                                active_duration_sec=msg.active_duration_sec
+                            )
+                            await websocket.send_json(summary_msg.model_dump())
                     else:
                         await _send_json_safe(
                             ErrorMessage(
@@ -474,11 +600,12 @@ def create_app(
                                 message=f"Unsupported message type: {msg_type}",
                             ).model_dump()
                         )
-                except ValidationError as exc:
+                except (ValidationError, ValueError, KeyError, TypeError) as exc:
+                    logger.warning("WS payload validation failed: %s", exc)
                     await _send_json_safe(
                         ErrorMessage(
                             code="VALIDATION_ERROR",
-                            message=str(exc),
+                            message="Invalid message payload.",
                         ).model_dump()
                     )
         except WebSocketDisconnect:
@@ -493,5 +620,14 @@ def create_app(
             if coordinator is not None:
                 coordinator.close()
                 coordinator = None
+            if slot_acquired:
+                application.state.active_ws_total = max(
+                    0, int(getattr(application.state, "active_ws_total", 1)) - 1
+                )
+                rem_uid = active_by_uid.get(uid, 1) - 1
+                if rem_uid <= 0:
+                    active_by_uid.pop(uid, None)
+                else:
+                    active_by_uid[uid] = rem_uid
 
     return application

@@ -23,6 +23,8 @@ interface AssistChatPanelProps {
   hasLectureStarted: boolean;
   sessionId: string | null;
   getIdToken: (forceRefresh?: boolean) => Promise<string>;
+  connectionNotice: string | null;
+  isFaceMissing: boolean;
   refreshSuggestion: WsRefreshSuggestionMessage | null;
   isBreakActive: boolean;
   breakRemainingSec: number;
@@ -69,6 +71,8 @@ export default function AssistChatPanel({
   hasLectureStarted,
   sessionId,
   getIdToken,
+  connectionNotice,
+  isFaceMissing,
   refreshSuggestion,
   isBreakActive,
   breakRemainingSec,
@@ -283,7 +287,37 @@ export default function AssistChatPanel({
         </div>
       </div>
 
-      {/* Pinned top area: Refresh suggestion & Break countdown timer */}
+      {/* Pinned top area: Connection / Face-missing alerts, Refresh suggestion & Break countdown timer */}
+      {connectionNotice && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="shrink-0 border-b border-[#FECACA] bg-[#FEF2F2] px-3.5 py-2.5 space-y-0.5 text-[#18181B]"
+        >
+          <p className="text-xs font-semibold text-[#B91C1C]">
+            接続状態のお知らせ
+          </p>
+          <p className="text-xs text-[#18181B] leading-relaxed break-words">
+            {connectionNotice}
+          </p>
+        </div>
+      )}
+
+      {isFaceMissing && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="shrink-0 border-b border-[#FDE68A] bg-[#FFFBEB] px-3.5 py-2.5 space-y-0.5 text-[#18181B]"
+        >
+          <p className="text-xs font-semibold text-[#92400E]">
+            顔が検出されていません
+          </p>
+          <p className="text-xs text-[#44403C] leading-relaxed">
+            カメラ正面に顔を向けてください。検出されると自動で消えます。
+          </p>
+        </div>
+      )}
+
       {refreshSuggestion && !isBreakActive && (
         <div
           role="region"

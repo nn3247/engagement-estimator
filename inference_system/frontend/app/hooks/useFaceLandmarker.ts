@@ -65,6 +65,10 @@ async function acquireFaceLandmarker(): Promise<FaceLandmarker> {
         });
       }
       sharedLandmarker = landmarker;
+      // M-10: 初期化完了前に全コンシューマがアンマウントされていた場合は確実に破棄予約する
+      if (activeConsumers === 0) {
+        releaseFaceLandmarker();
+      }
       return landmarker;
     })().catch((err) => {
       sharedInitPromise = null;

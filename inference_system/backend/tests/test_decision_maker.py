@@ -92,7 +92,7 @@ def test_config_yaml_defaults_for_three_layers() -> None:
     dm_cfg = DecisionMakerConfig.from_backend_config(cfg)
     assert dm_cfg.eval_interval_sec == 30.0
     assert dm_cfg.warmup_grace_sec == 90.0
-    assert dm_cfg.low_focus_ratio_threshold == 0.70
+    assert dm_cfg.low_focus_ratio_threshold == 0.50
     assert dm_cfg.ear_low_threshold == 0.85
     assert dm_cfg.dm_score_threshold == 0.50
     assert dm_cfg.cooldown_sec == 300.0
@@ -187,6 +187,26 @@ def test_refresh_two_stage_score_and_aux_conditions() -> None:
         SessionContext(active_elapsed_sec=120.0, is_paused=False, recent_window=window_borderline)
     )
     assert not res_no_aux.should_suggest_refresh
+
+    # 9/30 low focus (0.30, i.e. 70% focused) WITH both low EAR & gaze distraction ->
+    # must NOT false-fire because low_focus_ratio < low_focus_ratio_threshold (0.50) (M-3)
+    window_focused_with_aux = tuple(
+        _make_pred(
+            90.0 + i,
+            0.40 if i < 9 else 0.75,
+            ear=0.78 if i < 20 else 0.98,
+            gaze_h=20.0 if i < 20 else 1.0,
+        )
+        for i in range(30)
+    )
+    res_focused = dm.evaluate_refresh(
+        SessionContext(
+            active_elapsed_sec=120.0,
+            is_paused=False,
+            recent_window=window_focused_with_aux,
+        )
+    )
+    assert not res_focused.should_suggest_refresh
 
     # 15/30 low focus (0.50) WITH low EAR (>=50%) -> 0.35 + 0.16 = 0.51 >= 0.50 -> fires at 50%+
     window_half_with_ear = tuple(
@@ -331,19 +351,61 @@ def test_coordinator_isolates_decision_maker_exceptions() -> None:
         def evaluate_session_summary(self, context: SessionContext):  # type: ignore[override]
             raise RuntimeError("boom during summary")
 
+        def inspect_diagnostics(self, context: SessionContext):  # type: ignore[override]
+            raise RuntimeError("boom during diagnostics")
+
     coord = SessionCoordinator(
         session=_DummySession(),  # type: ignore[arg-type]
         decision_maker=_ExplodingDecisionMaker(),
     )
     pred = _make_pred(120.0, 0.30, ear=0.75)
+    for i in range(10):
+        coord._record_prediction(_make_pred(110.0 + i, 0.30, ear=0.75))
     coord._record_prediction(pred)
-    # Must swallow exception and return None instead of raising
+    # Must swallow exceptions and return None instead of raising (M-4)
     assert coord._evaluate_refresh_isolated(pred) is None
+    assert coord._inspect_diagnostics_isolated(pred) is None
 
     # finish_session must return fallback summary instead of raising
     summary = coord.finish_session(active_duration_sec=120.0)
     assert summary.type == "session_summary"
     assert summary.message_id == "paced_or_distracted"
+
+
+def test_coordinator_manual_pause_does_not_miscount_rejected_refresh_suggestion() -> None:
+    """Verify M-3: Manual pause after a rejected suggestion does not count as refresh_recovery."""
+    from inference_system.backend.app.api.schemas import StatusMessage
+
+    class _MiniSession:
+        session_id = "sess_manual"
+        uid = "uid_manual"
+        is_paused = False
+        total_paused_ms = 0.0
+        frames: list[Any] = []
+
+        def pause(self, timestamp_ms: float | None = None) -> StatusMessage:
+            self.is_paused = True
+            return StatusMessage(status="paused", total_paused_ms=0.0)
+
+        def resume(self, timestamp_ms: float | None = None) -> StatusMessage:
+            self.is_paused = False
+            return StatusMessage(status="resumed", total_paused_ms=0.0)
+
+    coord = SessionCoordinator(session=_MiniSession())  # type: ignore[arg-type]
+    coord._pending_refresh_suggestion = True
+    coord._pending_refresh_suggested_at_sec = 120.0
+    coord._record_prediction(_make_pred(125.0, 0.40))
+
+    # Explicit manual pause clears pending suggestion and does NOT increment refresh_count
+    coord.pause(reason="manual")
+    coord.resume()
+    assert coord._refresh_count == 0
+    assert coord._pending_refresh_suggestion is False
+
+    # Explicit refresh_break pause DOES increment refresh_count on resume
+    coord.pause(reason="refresh_break")
+    coord.resume()
+    assert coord._refresh_count == 1
 
 
 def test_decision_maker_inspect_diagnostics_returns_option_percentages() -> None:

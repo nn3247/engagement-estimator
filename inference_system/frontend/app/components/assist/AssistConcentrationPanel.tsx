@@ -13,6 +13,7 @@ interface AssistConcentrationPanelProps {
   data: ChartPoint[];
   latestPrediction: WsPredictionMessage | null;
   isWaitingForScore: boolean;
+  faceRateWarning?: string | null;
   isOpen: boolean;
   onToggle: () => void;
 }
@@ -70,6 +71,7 @@ export default function AssistConcentrationPanel({
   data,
   latestPrediction,
   isWaitingForScore,
+  faceRateWarning = null,
   isOpen,
   onToggle,
 }: AssistConcentrationPanelProps) {
@@ -83,11 +85,15 @@ export default function AssistConcentrationPanel({
     if (!el) return;
     const update = () => {
       const rect = el.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) {
-        setSize({
-          width: Math.round(rect.width),
-          height: Math.round(rect.height),
-        });
+      // M-7: 1x1px 退避領域を無視し、同値時は再描画をスキップ
+      if (rect.width >= 100 && rect.height >= 50) {
+        const nextW = Math.round(rect.width);
+        const nextH = Math.round(rect.height);
+        setSize((prev) =>
+          prev.width === nextW && prev.height === nextH
+            ? prev
+            : { width: nextW, height: nextH }
+        );
       }
     };
     update();
@@ -220,6 +226,15 @@ export default function AssistConcentrationPanel({
           <span className="text-[11px] text-[#57534E]">
             ※スコアは推定値です
           </span>
+          {!isOpen && faceRateWarning && (
+            <span
+              role="status"
+              aria-live="polite"
+              className="text-[11px] font-semibold text-[#92400E]"
+            >
+              {faceRateWarning}
+            </span>
+          )}
         </div>
 
         {/* Bottom-panel collapse/expand toggle button */}
@@ -410,6 +425,19 @@ export default function AssistConcentrationPanel({
               {isWaitingForScore
                 ? "スコア表示までしばらくかかります"
                 : "計測を開始すると集中度推移（%）が表示されます"}
+            </div>
+          )}
+
+          {/* グラフ上に重ねる顔検出率低下警告レイヤー（図形なし・薄い黄色レイヤー） */}
+          {faceRateWarning && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-[#FEF9C3]/80 px-4 text-center"
+            >
+              <span className="text-xs font-semibold text-[#92400E]">
+                {faceRateWarning}
+              </span>
             </div>
           )}
         </div>

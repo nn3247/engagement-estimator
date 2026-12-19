@@ -7,25 +7,76 @@ for Visual TS2Vec embeddings and scikit-learn / XGBoost joblib artifacts without
 from __future__ import annotations
 
 import json
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
 import joblib
+import joblib.numpy_pickle as _joblib_numpy_pickle
 import numpy as np
 import onnxruntime as ort
 
 from inference_system.backend.app.inference.preprocessor import PreprocessResult
 
 
-def _ensure_learning_path() -> None:
-    """Ensure ``learning/`` is importable so pickled ``downstream_task.pls.DualStreamPLS`` loads."""
-    repo_root = Path(__file__).resolve().parents[4]
-    learning_dir = repo_root / "learning"
-    for p in (str(learning_dir), str(repo_root)):
-        if p not in sys.path:
-            sys.path.insert(0, p)
+class DualStreamPLSAdapter:
+    """Lightweight inference-only stand-in for pickled ``downstream_task.pls.DualStreamPLS``.
+
+    Unpickling ``pls_model.joblib`` via this adapter avoids importing ``learning/`` and
+    training-only libraries (``lightgbm``, ``catboost``, ``matplotlib``) that are excluded
+    from ``inference_system/backend/requirements.txt``.
+    """
+
+    def __init__(self, n_vis: int = 3, n_bio: int = 3, scale: bool = True) -> None:
+        self.n_vis = n_vis
+        self.n_bio = n_bio
+        self.scale = scale
+        self.pls_vis: Any = None
+        self.pls_bio: Any = None
+        self.vis_signs_: np.ndarray = np.ones(n_vis, dtype=np.float32)
+        self.bio_signs_: np.ndarray = np.ones(n_bio, dtype=np.float32)
+
+    def transform(self, x_vis: np.ndarray, x_bio: np.ndarray) -> np.ndarray:
+        z_v, _ = self.pls_vis.transform(x_vis, np.zeros((len(x_vis), 1)))
+        z_b, _ = self.pls_bio.transform(x_bio, np.zeros((len(x_bio), 1)))
+        z_v = z_v * self.vis_signs_[: z_v.shape[1]]
+        z_b = z_b * self.bio_signs_[: z_b.shape[1]]
+        return np.concatenate([z_v, z_b], axis=1).astype(np.float32)
+
+
+class _InferenceOnlyJoblibUnpickler(_joblib_numpy_pickle.NumpyUnpickler):
+    """Redirect pickled training-side DualStreamPLS references to ``DualStreamPLSAdapter``."""
+
+    _CLASS_REDIRECTS: dict[tuple[str, str], type[Any]] = {
+        ("downstream_task.pls", "DualStreamPLS"): DualStreamPLSAdapter,
+        ("learning.downstream_task.pls", "DualStreamPLS"): DualStreamPLSAdapter,
+    }
+
+    def find_class(self, module: str, name: str) -> Any:
+        redirect = self._CLASS_REDIRECTS.get((module, name))
+        if redirect is not None:
+            return redirect
+        return super().find_class(module, name)
+
+
+def _load_pls_joblib(path: Path) -> Any:
+    """Load ``pls_model.joblib`` without importing ``learning/`` or training dependencies."""
+    filepath = str(path)
+    with open(filepath, "rb") as fp:
+        with _joblib_numpy_pickle._validate_fileobject_and_memmap(
+            fp, filepath, mmap_mode=None
+        ) as (fobj, validated_mmap_mode):
+            if isinstance(fobj, str):
+                raise RuntimeError(
+                    f"Legacy joblib format is not supported for standalone unpickling: {filepath}"
+                )
+            unpickler = _InferenceOnlyJoblibUnpickler(
+                filepath,
+                fobj,
+                ensure_native_byte_order=True,
+                mmap_mode=validated_mmap_mode,
+            )
+            return unpickler.load()
 
 
 @dataclass
@@ -64,7 +115,6 @@ def load_production_models(
     model_files: Optional[dict[str, str]] = None,
 ) -> ModelBundle:
     """Load pre-trained ONNX and joblib models into memory once at server startup."""
-    _ensure_learning_path()
     base_dir = Path(model_dir).resolve()
     files = {
         "ts2vec_onnx": "ts2vec_model_visual_15s.onnx",
@@ -89,7 +139,7 @@ def load_production_models(
     onnx_input_name = ort_session.get_inputs()[0].name
     onnx_output_name = ort_session.get_outputs()[0].name
 
-    pls_artifact = joblib.load(base_dir / files["pls_model"])
+    pls_artifact = _load_pls_joblib(base_dir / files["pls_model"])
     pls_model = (
         pls_artifact["pls_model"]
         if isinstance(pls_artifact, dict) and "pls_model" in pls_artifact
@@ -193,7 +243,10 @@ class CausalEMA:
 
     def update(self, x: float) -> float:
         """Advance EMA by one sample and return the clipped probability in [0, 1]."""
-        clipped = float(np.clip(float(x), 0.0, 1.0))
+        val = float(x)
+        if not np.isfinite(val):
+            return float(self.value) if self.value is not None else 0.5
+        clipped = float(np.clip(val, 0.0, 1.0))
         if self.value is None:
             self.value = clipped
         else:

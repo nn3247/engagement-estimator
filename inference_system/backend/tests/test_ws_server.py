@@ -93,7 +93,11 @@ def test_health_endpoint(bundle: ModelBundle) -> None:
 def test_ws_rejects_invalid_token_4001(bundle: ModelBundle) -> None:
     app = create_app(token_verifier=_mock_verifier, bundle_override=bundle)
     with TestClient(app) as client:
-        with client.websocket_connect("/ws/infer?token=expired-bad") as ws:
+        with client.websocket_connect(
+            "/ws/infer",
+            headers={"Origin": "http://localhost:3000"},
+        ) as ws:
+            ws.send_json({"type": "auth", "token": "expired-bad"})
             err = ws.receive_json()
             assert err["type"] == "error"
             assert err["code"] == "UNAUTHORIZED"
@@ -102,12 +106,34 @@ def test_ws_rejects_invalid_token_4001(bundle: ModelBundle) -> None:
             assert exc_info.value.code == 4001
 
 
+def test_ws_rejects_missing_origin_and_empty_allowed_origins_4003(
+    bundle: ModelBundle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify H-9 fail-closed Origin policy (missing Origin and empty ALLOWED_ORIGINS)."""
+    app = create_app(token_verifier=_mock_verifier, bundle_override=bundle)
+    with TestClient(app) as client:
+        with pytest.raises(WebSocketDisconnect) as exc_info:
+            with client.websocket_connect("/ws/infer"):
+                pass
+        assert exc_info.value.code == 4003
+
+    monkeypatch.setenv("ALLOWED_ORIGINS", "")
+    app_empty = create_app(token_verifier=_mock_verifier, bundle_override=bundle)
+    with TestClient(app_empty) as client:
+        with pytest.raises(WebSocketDisconnect) as exc_info:
+            with client.websocket_connect(
+                "/ws/infer", headers={"Origin": "http://localhost:3000"}
+            ):
+                pass
+        assert exc_info.value.code == 4003
+
+
 def test_ws_rejects_disallowed_origin_4003(bundle: ModelBundle) -> None:
     app = create_app(token_verifier=_mock_verifier, bundle_override=bundle)
     with TestClient(app) as client:
         with pytest.raises(WebSocketDisconnect) as exc_info:
             with client.websocket_connect(
-                "/ws/infer?token=valid-token",
+                "/ws/infer",
                 headers={"Origin": "https://evil.example"},
             ):
                 pass
@@ -120,9 +146,10 @@ def test_ws_full_lifecycle_warmup_pause_resume_and_predictions(
     app = create_app(token_verifier=_mock_verifier, bundle_override=bundle)
     with TestClient(app) as client:
         with client.websocket_connect(
-            "/ws/infer?token=valid-token",
+            "/ws/infer",
             headers={"Origin": "http://localhost:3000"},
         ) as ws:
+            ws.send_json({"type": "auth", "token": "valid-token"})
             ready = ws.receive_json()
             assert ready["type"] == "ready"
             assert ready["uid"] == "test_user_1"
@@ -235,9 +262,10 @@ def test_ws_finish_session_returns_session_summary(bundle: ModelBundle) -> None:
     )
     with TestClient(app) as client:
         with client.websocket_connect(
-            "/ws/infer?token=valid-token",
+            "/ws/infer",
             headers={"Origin": "http://localhost:3000"},
         ) as ws:
+            ws.send_json({"type": "auth", "token": "valid-token"})
             ready = ws.receive_json()
             assert ready["type"] == "ready"
 
@@ -325,9 +353,10 @@ def test_ws_refresh_suggestion_emitted_when_decision_maker_triggers(
     )
     with TestClient(app) as client:
         with client.websocket_connect(
-            "/ws/infer?token=valid-token",
+            "/ws/infer",
             headers={"Origin": "http://localhost:3000"},
         ) as ws:
+            ws.send_json({"type": "auth", "token": "valid-token"})
             assert ws.receive_json()["type"] == "ready"
             ws.send_json(
                 {
@@ -350,4 +379,39 @@ def test_ws_refresh_suggestion_emitted_when_decision_maker_triggers(
             assert suggestion["reason_code"] == "LOW_CONCENTRATION_SUSTAINED"
             assert suggestion["dm_score"] == pytest.approx(0.72)
             assert suggestion["recommended_break_sec"] == 180
+
+
+def test_ws_rejects_oversized_payload_and_huge_nested_dict(
+    bundle: ModelBundle,
+) -> None:
+    """Verify H-9 WS message size cap (1009) and nested dict key/extra-key protections."""
+    app = create_app(
+        token_verifier=_mock_verifier,
+        bundle_override=bundle,
+        preprocess_workers=0,
+    )
+    with TestClient(app) as client:
+        with client.websocket_connect(
+            "/ws/infer",
+            headers={"Origin": "http://localhost:3000"},
+        ) as ws:
+            ws.send_json({"type": "auth", "token": "valid-token"})
+            assert ws.receive_json()["type"] == "ready"
+
+            # Huge nested dict inside landmarks must return VALIDATION_ERROR without crashing
+            bad_frame = _make_frame(0.0)
+            bad_frame["landmarks"] = {f"g{i}": {"x": 1.0} for i in range(20)}
+            ws.send_json({"type": "frames", "frames": [bad_frame]})
+            verr = ws.receive_json()
+            assert verr["type"] == "error"
+            assert verr["code"] == "VALIDATION_ERROR"
+
+            # Message > 2MB must return MESSAGE_TOO_LARGE and close 1009
+            ws.send_text("x" * (2 * 1024 * 1024 + 16))
+            too_big = ws.receive_json()
+            assert too_big["type"] == "error"
+            assert too_big["code"] == "MESSAGE_TOO_LARGE"
+            with pytest.raises(WebSocketDisconnect) as exc_info:
+                ws.receive_json()
+            assert exc_info.value.code == 1009
 

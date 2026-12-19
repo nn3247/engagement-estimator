@@ -479,3 +479,40 @@ def test_resamplers_handle_single_element_safely() -> None:
     )
     assert resample_lm_dataframe(df_dup, target_fps=50.0).empty
     assert resample_rgb_dataframe(df_dup, target_fps=50.0).empty
+
+
+def test_production_fast_path_matches_debug_path_and_guards_centroid_only() -> None:
+    """Verify M-4 production path (return_debug_df=False) matches debug path, and M-8 centroid-only guard."""
+    frames, mean_lm = _generate_synthetic_frames(duration_sec=50.0, fps=25.0)
+    preprocessor = RealtimePreprocessor(PreprocessConfig())
+    res_prod = preprocessor.process_frames(
+        frames=frames, mean_landmarks=mean_lm, return_debug_df=False
+    )
+    res_debug = preprocessor.process_frames(
+        frames=frames, mean_landmarks=mean_lm, return_debug_df=True
+    )
+    assert res_prod.ready_visual is True
+    assert res_prod.ready_vital_hrv is True
+    assert res_prod.visual_window is not None and res_debug.visual_window is not None
+    np.testing.assert_allclose(
+        res_prod.visual_window, res_debug.visual_window, rtol=1e-4, atol=1e-4
+    )
+    assert res_prod.visual_stats_16d is not None and res_debug.visual_stats_16d is not None
+    np.testing.assert_allclose(
+        res_prod.visual_stats_16d, res_debug.visual_stats_16d, rtol=1e-4, atol=1e-4
+    )
+
+    # M-8: Frames containing only landmark_centroid (no lm_* keys) must return warning, not KeyError
+    centroid_only = [
+        {
+            "time": i * 0.04,
+            "clientEpochMs": 1_732_600_000_000.0 + i * 40.0,
+            "landmarkCentroid": {"x": 30.0, "y": 40.0, "z": 30.0},
+            "landmarks": None,
+            "rppg": None,
+        }
+        for i in range(400)
+    ]
+    res_centroid = preprocessor.process_frames(centroid_only, mean_landmarks=mean_lm)
+    assert res_centroid.ready_visual is False
+    assert res_centroid.warning_code == "LOW_FACE_DETECTION_RATE"

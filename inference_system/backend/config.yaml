@@ -38,7 +38,7 @@ inference:
 decision_maker:
   eval_interval_sec: 30.0
   warmup_grace_sec: 90.0
-  low_focus_ratio_threshold: 0.70
+  low_focus_ratio_threshold: 0.50
   ear_low_threshold: 0.85
   gaze_h_deg_threshold: 15.0
   gaze_v_deg_threshold: 10.0

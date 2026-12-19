@@ -19,20 +19,46 @@ function isAbortError(err: unknown): boolean {
   return false;
 }
 
+function clearIfStillDetached(
+  video: HTMLVideoElement,
+  epochRef: React.RefObject<number>,
+  streamRef: React.RefObject<MediaStream | null>,
+  playRef: React.RefObject<Promise<void> | null>,
+  cleanupEpoch: number,
+  pending: Promise<void> | null
+): void {
+  if (epochRef.current === cleanupEpoch && streamRef.current === null) {
+    if (pending && playRef.current === pending) {
+      playRef.current = null;
+    }
+    try {
+      video.pause();
+    } catch {
+      // ignore
+    }
+    video.srcObject = null;
+  }
+}
+
 export default function WebcamMirrorVideo({
   stream,
   className = "absolute inset-0 w-full h-full object-cover -scale-x-100",
 }: WebcamMirrorVideoProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const playPromiseRef = useRef<Promise<void> | null>(null);
+  const attachEpochRef = useRef(0);
+  const activeStreamRef = useRef<MediaStream | null>(null);
 
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
 
+    const myEpoch = ++attachEpochRef.current;
+    activeStreamRef.current = stream;
     let cancelled = false;
 
     const attach = async () => {
+      // 前回ストリームの play() 完了を確実に待機し直列化を維持する
       if (playPromiseRef.current) {
         try {
           await playPromiseRef.current;
@@ -40,7 +66,7 @@ export default function WebcamMirrorVideo({
           // ignore previous AbortError
         }
       }
-      if (cancelled) return;
+      if (cancelled || attachEpochRef.current !== myEpoch) return;
 
       video.onloadedmetadata = null;
 
@@ -56,7 +82,7 @@ export default function WebcamMirrorVideo({
 
       const startPlay = async () => {
         video.onloadedmetadata = null;
-        if (cancelled) return;
+        if (cancelled || attachEpochRef.current !== myEpoch) return;
         try {
           if (video.paused) {
             const raw = video.play();
@@ -71,7 +97,9 @@ export default function WebcamMirrorVideo({
             }
           }
         } catch (err: unknown) {
-          playPromiseRef.current = null;
+          if (attachEpochRef.current === myEpoch) {
+            playPromiseRef.current = null;
+          }
           if (!isAbortError(err)) {
             console.warn("[WebcamMirrorVideo] 再生エラー:", err);
           }
@@ -92,26 +120,23 @@ export default function WebcamMirrorVideo({
     return () => {
       cancelled = true;
       video.onloadedmetadata = null;
+      activeStreamRef.current = null;
+      const cleanupEpoch = myEpoch;
       const pending = playPromiseRef.current;
-      playPromiseRef.current = null;
+      const tryClearDetached = () =>
+        clearIfStillDetached(
+          video,
+          attachEpochRef,
+          activeStreamRef,
+          playPromiseRef,
+          cleanupEpoch,
+          pending
+        );
+      // playPromiseRef.current は消さず、次 effect の await による直列化を維持する
       if (pending) {
-        void pending
-          .catch(() => {})
-          .finally(() => {
-            try {
-              video.pause();
-            } catch {
-              // ignore
-            }
-            video.srcObject = null;
-          });
+        void pending.catch(() => {}).finally(tryClearDetached);
       } else {
-        try {
-          video.pause();
-        } catch {
-          // ignore
-        }
-        video.srcObject = null;
+        tryClearDetached();
       }
     };
   }, [stream]);

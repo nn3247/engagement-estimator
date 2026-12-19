@@ -57,6 +57,7 @@ export default function InferenceWorkspace() {
     logCount,
     getVerificationLogs,
     serverWarning,
+    serverWarningCode,
     errorMessage,
     sessionId,
     refreshSuggestion,
@@ -71,6 +72,7 @@ export default function InferenceWorkspace() {
     pauseSession,
     resumeSession,
     finishSession,
+    disconnectSession,
     triggerRefreshSuggestion,
     dismissRefreshSuggestion,
     resetToReady,
@@ -147,6 +149,27 @@ export default function InferenceWorkspace() {
     setDisplayMode("assist");
   }, [triggerRefreshSuggestion]);
 
+  const handlePrepareCamera = useCallback(() => {
+    void prepareCamera();
+  }, [prepareCamera]);
+
+  const handleStartSession = useCallback(() => {
+    void startSession();
+  }, [startSession]);
+
+  const handleResumeSession = useCallback(() => {
+    void resumeSession();
+  }, [resumeSession]);
+
+  const handleDismissSummaryForReview = useCallback(() => {
+    setSummaryDismissedForReview(true);
+  }, []);
+
+  const handleResetToReady = useCallback(() => {
+    setSummaryDismissedForReview(false);
+    resetToReady();
+  }, [resetToReady]);
+
   const elapsedSec =
     latestPrediction?.time ?? (phase === "warmup" ? warmupElapsedSec : 0);
   const combinedCameraError = modelError ?? authError ?? cameraError;
@@ -183,6 +206,7 @@ export default function InferenceWorkspace() {
         onExportCsv={handleExportCsv}
         onFinishLecture={handleFinishLecture}
         onShowSummary={handleShowSummary}
+        onDisconnectSession={disconnectSession}
         onTriggerRefreshSuggestion={handleTriggerRefreshSuggestion}
       />
 
@@ -210,9 +234,11 @@ export default function InferenceWorkspace() {
             pauseRemainingSec={pauseRemainingSec}
             isFaceDetected={isFaceDetected}
             calibrationRemainingSec={calibrationRemainingSec}
+            backendWarmupState={backendWarmupState}
             latestPrediction={latestPrediction}
             chartHistory={chartHistory}
             sessionId={sessionId}
+            logCount={logCount}
             getIdToken={getIdToken}
             getVerificationLogs={getVerificationLogs}
             refreshSuggestion={refreshSuggestion}
@@ -221,22 +247,20 @@ export default function InferenceWorkspace() {
             sessionSummary={sessionSummary}
             isSummaryLoading={isSummaryLoading}
             summaryDismissedForReview={summaryDismissedForReview}
-            onDismissSummaryForReview={() => setSummaryDismissedForReview(true)}
+            onDismissSummaryForReview={handleDismissSummaryForReview}
             onLectureVideoElement={setLectureVideoEl}
             cameraError={combinedCameraError}
             serverWarning={serverWarning}
+            serverWarningCode={serverWarningCode}
             errorMessage={errorMessage}
-            onPrepareCamera={() => void prepareCamera()}
+            onPrepareCamera={handlePrepareCamera}
             onStopCameraPreview={stopCameraPreview}
-            onStartSession={() => void startSession()}
+            onStartSession={handleStartSession}
             onPauseSession={pauseSession}
-            onResumeSession={() => void resumeSession()}
+            onResumeSession={handleResumeSession}
             onFinishSession={handleFinishLecture}
             onDismissRefreshSuggestion={dismissRefreshSuggestion}
-            onResetToReady={() => {
-              setSummaryDismissedForReview(false);
-              resetToReady();
-            }}
+            onResetToReady={handleResetToReady}
             onExportCsv={handleExportCsv}
           />
         </div>
@@ -259,12 +283,12 @@ export default function InferenceWorkspace() {
             cameraError={combinedCameraError}
             serverWarning={serverWarning}
             errorMessage={errorMessage}
-            onPrepareCamera={() => void prepareCamera()}
+            onPrepareCamera={handlePrepareCamera}
             onStopCameraPreview={stopCameraPreview}
-            onStartFresh={() => void startSession()}
+            onStartFresh={handleStartSession}
             onRestartWithAutoExport={handleRestartWithAutoExport}
             onPauseStop={pauseSession}
-            onResume={() => void resumeSession()}
+            onResume={handleResumeSession}
           />
         )}
       </main>

@@ -578,7 +578,14 @@ class RealtimePreprocessor:
             if c.startswith("rppg_") and c not in base_cols
         ]
 
-        if not lm_cols:
+        actual_lm_cols = [c for c in lm_cols if c.startswith("lm_")]
+        required_lm_cols = (
+            "lm_gaze_473_x",
+            "lm_gaze_468_x",
+            "lm_headPose_4_x",
+            "lm_headPose_10_x",
+        )
+        if not actual_lm_cols or not all(c in df_active.columns for c in required_lm_cols):
             return PreprocessResult(
                 ready_visual=False,
                 ready_vital_hrv=False,
@@ -589,8 +596,15 @@ class RealtimePreprocessor:
                 active_end_time_sec=active_end_time,
             )
 
-        valid_face_mask = ~df_active[lm_cols].isna().all(axis=1)
-        valid_frame_ratio = float(valid_face_mask.mean())
+        # H-7: Compute valid_frame_ratio over the trailing 15s visual window rather than
+        # the full 65s HRV buffer so recovery after a brief face-missing gap is not blocked for ~1 min.
+        valid_face_mask = ~df_active[actual_lm_cols].isna().all(axis=1)
+        tail_start_t = active_end_time - self.config.visual_window_sec - 1e-6
+        tail_mask = df_active["time"] >= tail_start_t
+        if bool(tail_mask.any()):
+            valid_frame_ratio = float(valid_face_mask[tail_mask].mean())
+        else:
+            valid_frame_ratio = float(valid_face_mask.mean())
 
         if (
             len(df_active) < 4
@@ -763,6 +777,11 @@ class RealtimePreprocessor:
 
         sub_df = df_merged.iloc[-win_steps:]
         raw_window_data = sub_df[list(VISUAL_6_COLS)].to_numpy(dtype=np.float64)
+        # H-8: Normalize ±inf to NaN before computing missingness ratio and interpolation
+        if not np.isfinite(raw_window_data).all():
+            raw_window_data = np.where(
+                np.isfinite(raw_window_data), raw_window_data, np.nan
+            )
         nan_ratio_window = float(np.isnan(raw_window_data).mean())
 
         latest_visual_features = {
