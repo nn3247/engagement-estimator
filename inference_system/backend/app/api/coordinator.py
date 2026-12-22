@@ -351,10 +351,11 @@ class SessionCoordinator:
                     pool,
                     run_preprocess_worker,
                     self.session.preprocessor.config,
-                    snapshot["flat_rows"],
+                    snapshot.get("flat_rows", ()),
                     snapshot["mean_landmarks"],
                     snapshot["calib_dict"],
                     snapshot["pause_intervals"],
+                    snapshot.get("columnar_data"),
                 )
                 out_msg = await asyncio.to_thread(
                     self.session.finish_step_from_preprocess,

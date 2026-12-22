@@ -101,8 +101,9 @@ class InferenceSession:
         self.mean_landmarks: Optional[dict[str, Any]] = None
         self.calib_dict: dict[str, float] = {}
 
-        # Ring buffer state (M-4: compact deque storing only time, has_face, and pre-flattened _flat)
+        # Ring buffer state (M-4: compact deque + columnar deques for O(1) DataFrame creation)
         self.frames: Deque[dict[str, Any]] = deque()
+        self._columns: dict[str, Deque[Any]] = {}
         self._t0_perf_ms: Optional[float] = None
         self._t0_epoch_ms: Optional[float] = None
         self._first_stream_time_sec: Optional[float] = None
@@ -270,6 +271,43 @@ class InferenceSession:
                         self._ema_reset_epoch += 1
                     self._ema_reset_in_current_gap = True
 
+    def _append_columnar_row(self, flat_row: Mapping[str, Any]) -> None:
+        """Append one flattened frame dict into the columnar deque store."""
+        prev_len = len(self.frames) - 1
+        for key in flat_row:
+            if key not in self._columns:
+                self._columns[key] = deque([None] * prev_len)
+        for key, col_deq in self._columns.items():
+            col_deq.append(flat_row.get(key))
+
+    def _popleft_buffer(self) -> None:
+        """Pop the oldest frame from both ``self.frames`` and ``self._columns``."""
+        self.frames.popleft()
+        for col_deq in self._columns.values():
+            col_deq.popleft()
+
+    def _rebuild_columns_from_frames(self) -> None:
+        """Rebuild columnar deques after an out-of-order merge/dedup."""
+        all_keys: list[str] = []
+        seen: set[str] = set()
+        for f in self.frames:
+            flat = f.get("_flat")
+            if isinstance(flat, Mapping):
+                for k in flat:
+                    if k not in seen:
+                        seen.add(k)
+                        all_keys.append(k)
+        rebuilt: dict[str, Deque[Any]] = {k: deque() for k in all_keys}
+        for f in self.frames:
+            flat = f.get("_flat")
+            if isinstance(flat, Mapping):
+                for k in all_keys:
+                    rebuilt[k].append(flat.get(k))
+            else:
+                for k in all_keys:
+                    rebuilt[k].append(None)
+        self._columns = rebuilt
+
     def _trim_ring_buffer(self) -> float:
         """Retain up to ``buffer_max_sec`` and ``max_buffer_frames`` of active timeline frames.
 
@@ -285,9 +323,9 @@ class InferenceSession:
             newest_t = float(self.frames[-1]["time"])
             cutoff_t = newest_t - self.config.buffer_max_sec
             while len(self.frames) > 2 and float(self.frames[0]["time"]) < cutoff_t:
-                self.frames.popleft()
+                self._popleft_buffer()
             while len(self.frames) > max_frames:
-                self.frames.popleft()
+                self._popleft_buffer()
             return max(0.0, newest_t - float(self.frames[0]["time"]))
 
         raw_times = np.fromiter(
@@ -298,13 +336,13 @@ class InferenceSession:
         keep_mask, active_times = build_active_timeline(raw_times, self.pause_intervals)
         if len(active_times) < 2:
             while len(self.frames) > max_frames:
-                self.frames.popleft()
+                self._popleft_buffer()
             return 0.0
 
         active_span = float(active_times[-1] - active_times[0])
         if active_span <= self.config.buffer_max_sec:
             while len(self.frames) > max_frames:
-                self.frames.popleft()
+                self._popleft_buffer()
             return active_span
 
         cutoff_active = float(active_times[-1] - self.config.buffer_max_sec)
@@ -312,14 +350,14 @@ class InferenceSession:
         kept_raw_indices = np.flatnonzero(keep_mask)
         if first_keep_active_idx >= len(kept_raw_indices):
             while len(self.frames) > max_frames:
-                self.frames.popleft()
+                self._popleft_buffer()
             return active_span
 
         cutoff_raw_time = float(raw_times[kept_raw_indices[first_keep_active_idx]])
         while self.frames and float(self.frames[0]["time"]) < cutoff_raw_time:
-            self.frames.popleft()
+            self._popleft_buffer()
         while len(self.frames) > max_frames:
-            self.frames.popleft()
+            self._popleft_buffer()
         # Prune pause intervals that ended completely before the retained buffer window.
         earliest_raw = float(self.frames[0]["time"]) if self.frames else cutoff_raw_time
         self.pause_intervals = [
@@ -374,7 +412,9 @@ class InferenceSession:
 
         # Monotonic O(k) fast-path: common case where incoming batch arrives strictly after tail.
         if not self.frames or float(added_compact[0]["time"]) > float(self.frames[-1]["time"]) + 1e-9:
-            self.frames.extend(added_compact)
+            for item_compact in added_compact:
+                self.frames.append(item_compact)
+                self._append_columnar_row(item_compact["_flat"])
         else:
             # Out-of-order / duplicate timestamp fallback: merge, sort, and deduplicate.
             merged = list(self.frames)
@@ -387,6 +427,7 @@ class InferenceSession:
                 else:
                     deduped.append(f)
             self.frames = deque(deduped)
+            self._rebuild_columns_from_frames()
 
         active_span = self._trim_ring_buffer()
 
@@ -434,17 +475,12 @@ class InferenceSession:
         """Capture an immutable snapshot on the event loop for thread/process-safe inference."""
         cum_active_sec = self._current_cumulative_active_sec()
         self.last_infer_active_sec = cum_active_sec
-        frames_copy = list(self.frames)
-        flat_rows = [
-            f["_flat"] if "_flat" in f else flatten_ws_frame(f)
-            for f in frames_copy
-        ]
+        columnar_data = {col: list(col_deq) for col, col_deq in self._columns.items()}
         with self._predictor_lock:
             ema_reset_epoch = self._ema_reset_epoch
             lifecycle_epoch = self._lifecycle_epoch
         return {
-            "frames": frames_copy,
-            "flat_rows": flat_rows,
+            "columnar_data": columnar_data,
             "mean_landmarks": dict(self.mean_landmarks) if self.mean_landmarks is not None else None,
             "calib_dict": dict(self.calib_dict) if self.calib_dict else None,
             "pause_intervals": list(self.pause_intervals),
@@ -552,8 +588,16 @@ class InferenceSession:
         t_start = time.perf_counter()
         cum_active_sec = float(snapshot["cum_active_sec"])
 
-        if "flat_rows" in snapshot:
+        if "columnar_data" in snapshot:
             pre: PreprocessResult = self.preprocessor.process_frames(
+                frames=(),
+                mean_landmarks=snapshot["mean_landmarks"],
+                calib_dict=snapshot["calib_dict"],
+                pause_intervals=snapshot["pause_intervals"],
+                columnar_data=snapshot["columnar_data"],
+            )
+        elif "flat_rows" in snapshot:
+            pre = self.preprocessor.process_frames(
                 frames=snapshot["flat_rows"],
                 mean_landmarks=snapshot["mean_landmarks"],
                 calib_dict=snapshot["calib_dict"],

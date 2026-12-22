@@ -56,7 +56,6 @@ export interface AssistWorkspaceProps {
   onFinishSession: () => void;
   onDismissRefreshSuggestion: () => void;
   onResetToReady: () => void;
-  onExportCsv: () => void;
 }
 
 const DEFAULT_BREAK_SEC = 180;
@@ -98,7 +97,6 @@ export default function AssistWorkspace({
   onFinishSession,
   onDismissRefreshSuggestion,
   onResetToReady,
-  onExportCsv,
 }: AssistWorkspaceProps) {
   const leftColumnRef = useRef<HTMLDivElement | null>(null);
   const [leftColSize, setLeftColSize] = useState({ width: 0, height: 0 });
@@ -328,7 +326,6 @@ export default function AssistWorkspace({
             logs={summaryLogs}
             summary={sessionSummary}
             isSummaryLoading={isSummaryLoading}
-            onExportCsv={onExportCsv}
             onJumpToTimestamp={handleJumpFromSummary}
             onRestartLecture={handleRestartLecture}
           />

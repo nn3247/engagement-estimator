@@ -7,7 +7,7 @@
 
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
 import type {
   ChartPoint,
   SessionPhase,
@@ -70,6 +70,8 @@ export default function MonitoringDashboard({
   onPauseStop,
   onResume,
 }: MonitoringDashboardProps) {
+  const [syncedHoverTime, setSyncedHoverTime] = useState<number | null>(null);
+
   return (
     <div
       id="panel-developer"
@@ -107,6 +109,8 @@ export default function MonitoringDashboard({
           <ConcentrationChart
             data={chartHistory}
             latestPrediction={latestPrediction}
+            syncedHoverTime={syncedHoverTime}
+            onHoverTimeChange={setSyncedHoverTime}
           />
         </div>
 
@@ -123,12 +127,26 @@ export default function MonitoringDashboard({
 
       {/* 右カラム (lg:col-span-6): 縦4段均等 (EAR / 眼球回転角 / 頭部回転角 / 心拍数 BPM) */}
       <section className="lg:col-span-6 lg:h-full lg:min-h-0 grid grid-cols-1 lg:grid-rows-4 gap-2 lg:overflow-hidden">
-        <EarChart data={chartHistory} />
-        <GazeChart data={chartHistory} />
-        <HeadPoseChart data={chartHistory} />
+        <EarChart
+          data={chartHistory}
+          syncedHoverTime={syncedHoverTime}
+          onHoverTimeChange={setSyncedHoverTime}
+        />
+        <GazeChart
+          data={chartHistory}
+          syncedHoverTime={syncedHoverTime}
+          onHoverTimeChange={setSyncedHoverTime}
+        />
+        <HeadPoseChart
+          data={chartHistory}
+          syncedHoverTime={syncedHoverTime}
+          onHoverTimeChange={setSyncedHoverTime}
+        />
         <HeartRateChart
           data={chartHistory}
           latestBpm={latestPrediction?.bpm ?? null}
+          syncedHoverTime={syncedHoverTime}
+          onHoverTimeChange={setSyncedHoverTime}
         />
       </section>
     </div>
