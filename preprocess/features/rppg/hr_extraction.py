@@ -95,11 +95,25 @@ def process_hr_extraction(
   )
 
   # 2. [ 共通: ピーク粗検出 ]
+  # nk.ppg_process と同一の elgendi 前処理・ピーク検出・瞬時心拍算出のみ実行し、
+  # 未使用の高コストな nk.ppg_quality (templatematch) を省略する。
   rough_peak_indices = np.array([], dtype=int)
   try:
-    signals, info = nk.ppg_process(bvp_clean, sampling_rate=int(round(fs)))
-    raw_bpm = signals["PPG_Rate"].values
-    ppg_peaks = signals["PPG_Peaks"].values
+    sr = int(round(fs))
+    ppg_signal = nk.as_vector(bvp_clean)
+    ppg_cleaned = nk.ppg_clean(ppg_signal, sampling_rate=sr, method="elgendi")
+    peaks_signal, info = nk.ppg_peaks(
+        ppg_cleaned, sampling_rate=sr, method="elgendi"
+    )
+    raw_bpm = np.asarray(
+        nk.signal_rate(
+            info["PPG_Peaks"],
+            sampling_rate=sr,
+            desired_length=len(ppg_cleaned),
+        ),
+        dtype=float,
+    )
+    ppg_peaks = peaks_signal["PPG_Peaks"].values
     if "PPG_Peaks" in info and len(info["PPG_Peaks"]) > 0:
       rough_peak_indices = np.asarray(info["PPG_Peaks"], dtype=int)
     else:

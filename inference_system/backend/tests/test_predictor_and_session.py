@@ -270,12 +270,143 @@ def test_schema_aliases_accepted() -> None:
 
 
 def test_resolve_bpm_outputs_masks_display_only() -> None:
-    """Display BPM must be None when SNR < 0 or outside [45, 150], while raw_bpm preserves exact values."""
+    """Display BPM must be None outside [45, 150] BPM even if SNR is high, while normal 45-150 BPM shows regardless of SNR and raw_bpm always preserves exact values."""
     from inference_system.backend.app.session import _resolve_bpm_outputs
 
     assert _resolve_bpm_outputs(72.4, 5.2) == (72.4, 72.4)
+    assert _resolve_bpm_outputs(72.4, -1.5) == (72.4, 72.4)
     assert _resolve_bpm_outputs(25.8, 5.2) == (None, 25.8)
     assert _resolve_bpm_outputs(165.0, 5.2) == (None, 165.0)
-    assert _resolve_bpm_outputs(72.4, -1.5) == (None, 72.4)
     assert _resolve_bpm_outputs(28.3, -99.0) == (None, 28.3)
     assert _resolve_bpm_outputs(float("nan"), 5.0) == (None, None)
+
+
+def test_load_production_models_without_training_dependencies(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify pls_model.joblib loads without importing learning/, lightgbm, or catboost (C-4)."""
+    import sys
+    from inference_system.backend.app.inference.predictor import (
+        DualStreamPLSAdapter,
+        load_production_models,
+    )
+
+    blocked = ("lightgbm", "catboost", "downstream_task", "learning")
+
+    class _BlockTrainingDeps:
+        def find_spec(self, name: str, path: object, target: object = None) -> None:
+            if any(name == b or name.startswith(b + ".") for b in blocked):
+                raise ModuleNotFoundError(f"Blocked training dependency: {name}")
+            return None
+
+    # Evict any cached training modules for this test scope
+    for mod_name in list(sys.modules.keys()):
+        if any(mod_name == b or mod_name.startswith(b + ".") for b in blocked):
+            monkeypatch.delitem(sys.modules, mod_name, raising=False)
+
+    blocker = _BlockTrainingDeps()
+    monkeypatch.setattr(sys, "meta_path", [blocker, *sys.meta_path])
+
+    bundle = load_production_models(MODEL_DIR)
+    assert isinstance(bundle.pls_model, DualStreamPLSAdapter)
+    z_v, _ = bundle.pls_model.pls_vis.transform(
+        np.zeros((1, 32), dtype=np.float64), np.zeros((1, 1), dtype=np.float64)
+    )
+    assert z_v.shape == (1, 3)
+    assert np.all(np.isfinite(z_v))
+
+
+def test_causal_ema_ignores_nan_and_inf_without_poisoning() -> None:
+    """Verify H-8: CausalEMA never becomes poisoned by NaN or +/-inf inputs."""
+    ema = CausalEMA(alpha=0.5)
+    assert ema.update(float("nan")) == pytest.approx(0.5)
+    assert ema.value is None
+    assert ema.update(0.8) == pytest.approx(0.8)
+    assert ema.update(float("nan")) == pytest.approx(0.8)
+    assert ema.update(float("inf")) == pytest.approx(0.8)
+    assert ema.update(float("-inf")) == pytest.approx(0.8)
+    assert ema.update(0.4) == pytest.approx(0.6)
+
+
+def test_pause_resume_before_first_frame_does_not_drop_frames_or_double_subtract(
+    production_bundle: ModelBundle,
+) -> None:
+    """Verify H-5: Pausing during calibration (before any frame arrives) does not discard subsequent frames."""
+    now_wall = 1000.0
+    session = InferenceSession(
+        uid="test_pre_frame_pause",
+        bundle=production_bundle,
+        config=SessionConfig(),
+        clock=lambda: now_wall,
+    )
+    session.set_calibration(_mean_landmarks())
+    session.pause(timestamp_ms=1_732_600_000_000.0)
+    now_wall += 45.0
+    res = session.resume(timestamp_ms=1_732_600_045_000.0)
+    assert res.total_paused_ms == 0.0
+    assert session.pause_intervals == []
+
+    # Send 17s of frames starting at t=0.0 -> should reach visual_only immediately without 45s drop
+    frames = [_make_frame(i * 0.04) for i in range(int(17.0 * 25) + 1)]
+    session.add_frames(frames)
+    pred = session.step()
+    assert isinstance(pred, PredictionMessage)
+    assert pred.inference_mode == "visual_only"
+    assert pred.time == pytest.approx(17.0, abs=0.1)
+
+
+def test_pause_during_in_flight_step_skips_predictor_mutation(
+    production_bundle: ModelBundle,
+) -> None:
+    """Verify H-6: If pause() occurs after snapshot_for_step(), step_from_snapshot() leaves Welford/EMA untouched."""
+    session = InferenceSession(
+        uid="test_inflight_pause",
+        bundle=production_bundle,
+        config=SessionConfig(),
+    )
+    session.set_calibration(_mean_landmarks())
+    frames = [_make_frame(i * 0.04) for i in range(int(17.0 * 25) + 1)]
+    session.add_frames(frames)
+    snapshot = session.snapshot_for_step()
+
+    count_before = session.predictor.emb_vis_welford.count.copy()
+    ema_before = session.predictor.vis_ema.value
+
+    session.pause(timestamp_ms=frames[-1]["client_epoch_ms"])
+    result = session.step_from_snapshot(snapshot)
+    assert result is None
+    np.testing.assert_array_equal(session.predictor.emb_vis_welford.count, count_before)
+    assert session.predictor.vis_ema.value == ema_before
+
+
+def test_ring_buffer_respects_max_buffer_frames_cap(
+    production_bundle: ModelBundle,
+) -> None:
+    """Verify H-9: Dense micro-timestamps inside 65s window are bounded by max_buffer_frames."""
+    session = InferenceSession(
+        uid="test_dense_cap",
+        bundle=production_bundle,
+        config=SessionConfig(max_buffer_frames=200),
+    )
+    dense_frames = [_make_frame(i * 0.0001) for i in range(500)]
+    session.add_frames(dense_frames)
+    assert len(session.frames) <= 200
+
+
+def test_seven_second_face_gap_recovers_within_visual_window(
+    production_bundle: ModelBundle,
+) -> None:
+    """Verify H-7: 7s face loss recovers as soon as trailing 15s window has >=90% valid frames (not 65s)."""
+    session = InferenceSession(
+        uid="test_gap_recovery",
+        bundle=production_bundle,
+        config=SessionConfig(),
+    )
+    session.set_calibration(_mean_landmarks())
+    # 0..20s valid, 20..27s missing (7s), 27..43s valid (16s clean trailing window)
+    frames = []
+    for i in range(int(43.0 * 25) + 1):
+        t = i * 0.04
+        frames.append(_make_frame(t, missing=(20.0 <= t < 27.0)))
+    session.add_frames(frames)
+    pred = session.step()
+    assert isinstance(pred, PredictionMessage)
+    assert pred.details.valid_frame_ratio >= 0.99

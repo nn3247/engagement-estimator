@@ -1,3 +1,14 @@
+# ============================================================
+# inference_system/backend/config.yaml
+# 3層独立構成 (auth / inference / decision_maker)
+# ============================================================
+
+auth:
+  require_firebase_auth: true
+  allowed_origins:
+    - "http://localhost:3000"
+    - "http://127.0.0.1:3000"
+
 model_dir: "../../learning/models/15s/production_p7a"
 
 model_files:
@@ -21,9 +32,28 @@ inference:
   pause_check_interval_sec: 5.0
   min_std_guard: 1.0e-6
   max_nan_ratio: 0.1
+  # 並列前処理ワーカー数 (0=asyncio.to_thread + セッション排他を標準とし ProcessPoolExecutor を無効化)
+  preprocess_workers: 0
 
-auth:
-  require_firebase_auth: true
-  allowed_origins:
-    - "http://localhost:3000"
-    - "http://127.0.0.1:3000"
+decision_maker:
+  eval_interval_sec: 30.0
+  warmup_grace_sec: 90.0
+  low_focus_ratio_threshold: 0.50
+  ear_low_threshold: 0.85
+  gaze_h_deg_threshold: 15.0
+  gaze_v_deg_threshold: 10.0
+  head_yaw_deg_threshold: 15.0
+  aux_ratio_threshold: 0.50
+  dm_score_threshold: 0.50
+  cooldown_sec: 300.0
+  recommended_break_sec: 180
+  min_window_samples: 10
+  recovery_window_sec: 60.0
+  recovery_delta_threshold: 0.05
+  refresh_prompt_message: "集中度が少し低下しています。3分間リフレッシュしませんか？"
+  summary_messages:
+    refresh_recovery: "途中でしっかりリフレッシュを入れて持ち直せましたね！無理せず切り替えられたのはナイス判断です！"
+    high_focus_sustained: "最後までバッチリ集中できていましたね！この調子なら内容もしっかり身についているはずです。お疲れさまでした！"
+    second_half_rally: "後半にかけてグッと集中力が上がっていましたね！尻上がりにペースを掴めていて素晴らしいです！"
+    second_half_fatigue: "前半はとても集中できていましたが、後半は少し疲れが出てきたみたいです。復習タイムスタンプから後半のポイントだけ軽く見直してみましょう！"
+    paced_or_distracted: "長時間の視聴お疲れさまでした！少し気が散りやすいタイミングがあったみたいなので、記録された復習ポイントから気になる箇所だけチェックしてみてくださいね。"

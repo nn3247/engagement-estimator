@@ -33,21 +33,42 @@ async function acquireFaceLandmarker(): Promise<FaceLandmarker> {
       const filesetResolver = await FilesetResolver.forVisionTasks(
         "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.34/wasm"
       );
-      const landmarker = await FaceLandmarker.createFromOptions(
-        filesetResolver,
-        {
+      const modelAssetPath =
+        "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task";
+      let landmarker: FaceLandmarker;
+      // M-5: GPU delegate を優先し、非対応環境では CPU へ自動フォールバックする
+      try {
+        landmarker = await FaceLandmarker.createFromOptions(filesetResolver, {
           baseOptions: {
-            modelAssetPath:
-              "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",
+            modelAssetPath,
+            delegate: "GPU",
+          },
+          outputFaceBlendshapes: false,
+          outputFacialTransformationMatrixes: false,
+          runningMode: "VIDEO",
+          numFaces: 1,
+        });
+      } catch (gpuErr) {
+        console.warn(
+          "[MediaPipe] GPU delegate 初期化不可のため CPU へフォールバックします:",
+          gpuErr
+        );
+        landmarker = await FaceLandmarker.createFromOptions(filesetResolver, {
+          baseOptions: {
+            modelAssetPath,
             delegate: "CPU",
           },
           outputFaceBlendshapes: false,
           outputFacialTransformationMatrixes: false,
           runningMode: "VIDEO",
           numFaces: 1,
-        }
-      );
+        });
+      }
       sharedLandmarker = landmarker;
+      // M-10: 初期化完了前に全コンシューマがアンマウントされていた場合は確実に破棄予約する
+      if (activeConsumers === 0) {
+        releaseFaceLandmarker();
+      }
       return landmarker;
     })().catch((err) => {
       sharedInitPromise = null;
