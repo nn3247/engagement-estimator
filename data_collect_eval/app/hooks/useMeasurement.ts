@@ -11,7 +11,7 @@ import { signInAnonymously, type User } from "firebase/auth";
 import { averageLandmarks, extractLandmarkCentroid, extractLandmarks } from "../lib/landmarks";
 import { extractRppgMetrics } from "../lib/rppg";
 import { getFirebaseStorage, getFirebaseAuth, uploadMeasurement, downloadMeasurementJson, generateSubjectId } from "../lib/firebase";
-import { redirectToSurvey } from "../lib/survey";
+import { buildSurveyFormUrl } from "../lib/survey";
 import type { CapturedFrame, CalibrationStats, LandmarkPoints } from "../types";
 import type { FirebaseStorage } from "firebase/storage";
 
@@ -30,21 +30,23 @@ interface UseMeasurementOptions {
   experienced?:      0 | 1; // 1: 協力した, 0: していない
 }
 
-type Phase = "idle" | "calibrating" | "watching_video" | "ending_video" | "submitting";
+type Phase = "idle" | "calibrating" | "watching_video" | "ending_video" | "submitting" | "completed";
 
 interface UseMeasurementResult {
-  phase:             Phase;
-  isMeasuring:       boolean;
-  isFaceDetected:    boolean;
-  remainingTime:     number | null;
-  remainingTimeText: string;
-  calibrationTime:   number;
-  status:            string;
-  startLoop:         () => void;
-  startMeasurement:  () => void;
-  handleVideoEnd:    () => void;
-  handleEndVideoEnd: () => void;
-  handleTimeUpdate:  (e: React.SyntheticEvent<HTMLVideoElement>) => void;
+  phase:              Phase;
+  isMeasuring:        boolean;
+  isFaceDetected:     boolean;
+  remainingTime:      number | null;
+  remainingTimeText:  string;
+  calibrationTime:    number;
+  status:             string;
+  completedSubjectId: string | null;
+  surveyUrl:          string | null;
+  startLoop:          () => void;
+  startMeasurement:   () => void;
+  handleVideoEnd:     () => void;
+  handleEndVideoEnd:  () => void;
+  handleTimeUpdate:   (e: React.SyntheticEvent<HTMLVideoElement>) => void;
 }
 
 function formatTime(seconds: number): string {
@@ -73,7 +75,9 @@ export function useMeasurement({
     return auth ? "サーバー認証中..." : "認証システムの初期化に失敗しました";
   });
   
-  const [currentUser,     setCurrentUser]     = useState<User | null>(null);
+  const [currentUser,        setCurrentUser]        = useState<User | null>(null);
+  const [completedSubjectId, setCompletedSubjectId] = useState<string | null>(null);
+  const [surveyUrl,          setSurveyUrl]          = useState<string | null>(null);
 
   const phaseRef            = useRef<Phase>("idle");
   const isFaceDetectedRef   = useRef(true);
@@ -90,14 +94,6 @@ export function useMeasurement({
   const endingVideoStart          = useRef<number | null>(null);
 
   const lastFrameTime    = useRef(0);
-  const redirectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const clearRedirectTimer = useCallback(() => {
-    if (redirectTimerRef.current !== null) {
-      clearTimeout(redirectTimerRef.current);
-      redirectTimerRef.current = null;
-    }
-  }, []);
 
   useEffect(() => { phaseRef.current          = phase;          }, [phase]);
   useEffect(() => { isFaceDetectedRef.current = isFaceDetected; }, [isFaceDetected]);
@@ -125,9 +121,8 @@ export function useMeasurement({
   useEffect(() => {
     return () => {
       if (requestRef.current) cancelAnimationFrame(requestRef.current);
-      clearRedirectTimer();
     };
-  }, [clearRedirectTimer]);
+  }, []);
 
   /** フレームデータを収集する共通処理 */
   const collectFrame = useCallback((
@@ -295,7 +290,6 @@ export function useMeasurement({
 
   /** 計測開始 */
   const startMeasurement = useCallback(() => {
-    clearRedirectTimer();
     capturedData.current              = [];
     calibrationLandmarkFrames.current = [];
     calibrationStatsRef.current       = null;
@@ -303,6 +297,8 @@ export function useMeasurement({
     videoStart.current                = null;
     endingVideoStart.current          = null;
     setRemainingTime(null);
+    setCompletedSubjectId(null);
+    setSurveyUrl(null);
 
     const mVideo = measureVideoRef.current;
     const eVideo = endVideoRef.current;
@@ -333,13 +329,12 @@ export function useMeasurement({
     setIsFaceDetected(true);
     setCalibrationTime(CALIBRATION_DURATION);
     setStatus("キャリブレーション中...");
-  }, [measureVideoRef, endVideoRef, mode, clearRedirectTimer]);
+  }, [measureVideoRef, endVideoRef, mode]);
 
-  /** データ保存・送信 & アンケート遷移の共通処理 */
+  /** データ保存・送信 & アンケート案内表示の共通処理 */
   const finishSession = useCallback(async () => {
     endingVideoStart.current = null;
     setRemainingTime(null);
-    clearRedirectTimer();
 
     if (capturedData.current.length === 0) {
       phaseRef.current = "idle";
@@ -348,20 +343,22 @@ export function useMeasurement({
       return;
     }
 
-    // 保存・送信〜リダイレクト完了まで操作を無効化
+    // 保存・送信完了まで操作を無効化
     phaseRef.current = "submitting";
     setPhase("submitting");
 
-    const scheduleSurveyRedirect = (
+    const showSurveyCompletion = (
       subjectId: string,
-      delayMs: number,
-      redirectMessage: string,
+      completedMessage: string,
       fallbackMessage: string
     ) => {
-      const timerId = redirectToSurvey(subjectId, delayMs);
-      if (timerId !== null) {
-        redirectTimerRef.current = timerId;
-        setStatus(redirectMessage);
+      const targetUrl = buildSurveyFormUrl(subjectId, mode);
+      setCompletedSubjectId(subjectId);
+      setSurveyUrl(targetUrl);
+      if (targetUrl) {
+        phaseRef.current = "completed";
+        setPhase("completed");
+        setStatus(completedMessage);
       } else {
         phaseRef.current = "idle";
         setPhase("idle");
@@ -375,10 +372,9 @@ export function useMeasurement({
     if (!currentUser) {
       console.warn("⚠️ 認証トークン未取得のためローカルへ保存します");
       downloadMeasurementJson(capturedData.current, calibrationStatsRef.current ?? undefined, videoMode, subjectId, experienced);
-      scheduleSurveyRedirect(
+      showSurveyCompletion(
         subjectId,
-        3000,
-        "未認証のため計測データをローカルに保存しました。アンケートへ移動します...",
+        "未認証のため計測データをローカルに保存しました。",
         "未認証のため計測データをローカルに保存しました。"
       );
       return;
@@ -397,11 +393,10 @@ export function useMeasurement({
           experienced
         );
 
-        // 💡 アップロード成功直後にフィードバックを表示し、Googleフォームへ自動遷移
-        scheduleSurveyRedirect(
+        // 💡 アップロード成功後、被験者IDとアンケートボタンを表示
+        showSurveyCompletion(
           subjectId,
-          1800,
-          "データを保存しました。アンケートへ移動します...",
+          "データを保存しました。",
           "データを保存しました。"
         );
       } else {
@@ -409,16 +404,15 @@ export function useMeasurement({
       }
     } catch (err: unknown) {
       console.error("アップロードエラー:", err);
-      // 💡 送信失敗時はローカルにJSONをダウンロード保存し、ダウンロード後にアンケートへ自動遷移
+      // 💡 送信失敗時はローカルにJSONをダウンロード保存し、被験者IDとアンケートボタンを表示
       downloadMeasurementJson(capturedData.current, calibrationStatsRef.current ?? undefined, videoMode, subjectId, experienced);
-      scheduleSurveyRedirect(
+      showSurveyCompletion(
         subjectId,
-        3000,
-        "送信に失敗したため、計測データをローカルに保存しました。アンケートへ移動します...",
+        "送信に失敗したため、計測データをローカルに保存しました。",
         "送信に失敗したため、計測データをローカルに保存しました。"
       );
     }
-  }, [currentUser, videoMode, experienced, clearRedirectTimer]);
+  }, [currentUser, videoMode, mode, experienced]);
 
   /** 最初の動画（normal: cnn.mp4 / custom: ts2vec.mp4）終了時 */
   const handleVideoEnd = useCallback(() => {
@@ -476,6 +470,8 @@ export function useMeasurement({
     remainingTimeText,
     calibrationTime,
     status,
+    completedSubjectId,
+    surveyUrl,
     startLoop,
     startMeasurement,
     handleVideoEnd,

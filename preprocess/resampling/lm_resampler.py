@@ -59,15 +59,20 @@ def resample_lm_dataframe(
         )
         t_orig = df_sorted[time_col].to_numpy(dtype=np.float64, copy=False)
 
-    if len(t_orig) < 2:
-        return pd.DataFrame(columns=df.columns)
+    if (
+        len(t_orig) < 2
+        or not np.isfinite(t_orig[0])
+        or not np.isfinite(t_orig[-1])
+        or t_orig[-1] <= t_orig[0]
+    ):
+        return pd.DataFrame(columns=df_sorted.columns)
 
     # 1. 50Hz グリッド生成 (dt = 0.02s)
     dt = 1.0 / target_fps
     t_new = np.arange(t_orig[0], t_orig[-1], dt)
     n_new = len(t_new)
     if n_new == 0:
-        return pd.DataFrame(columns=df.columns)
+        return pd.DataFrame(columns=df_sorted.columns)
 
     col_order = list(df_sorted.columns)
     resampled_data: dict[str, np.ndarray | float] = {time_col: t_new}
