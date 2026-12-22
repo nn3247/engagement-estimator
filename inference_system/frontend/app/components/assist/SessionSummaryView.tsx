@@ -8,20 +8,27 @@
 
 "use client";
 
-import React, { useMemo } from "react";
+import React, { useId, useMemo, useState } from "react";
 import { findSectionAtTime } from "../../data/cnnLecture";
 import type {
   SessionSummaryMessageId,
   VerificationLogRow,
   WsSessionSummaryMessage,
 } from "../../types";
-import { formatElapsedMmSs } from "../charts/chartUtils";
+import {
+  DEFAULT_CONCENTRATION_THRESHOLD,
+  buildSegmentedAreaPath,
+  buildSegmentedLinePath,
+  clampTooltipLeftPct,
+  formatElapsedMmSs,
+  resolveNearestIndexByTime,
+  splitByTimeGap,
+} from "../charts/chartUtils";
 
 interface SessionSummaryViewProps {
   logs: readonly VerificationLogRow[];
   summary: WsSessionSummaryMessage | null;
   isSummaryLoading: boolean;
-  onExportCsv: () => void;
   onJumpToTimestamp: (sec: number) => void;
   onRestartLecture: () => void;
 }
@@ -34,8 +41,6 @@ interface ReviewSegment {
   sectionTitle: string;
 }
 
-const THRESHOLD_PCT = 51.75;
-
 const CATEGORY_LABELS: Record<SessionSummaryMessageId, string> = {
   refresh_recovery: "リフレッシュ回復",
   high_focus_sustained: "高集中キープ",
@@ -45,7 +50,8 @@ const CATEGORY_LABELS: Record<SessionSummaryMessageId, string> = {
 };
 
 function extractReviewSegments(
-  logs: readonly VerificationLogRow[]
+  logs: readonly VerificationLogRow[],
+  thresholdPct: number
 ): ReviewSegment[] {
   if (logs.length === 0) return [];
 
@@ -54,7 +60,7 @@ function extractReviewSegments(
 
   for (let i = 0; i < logs.length; i++) {
     const pct = logs[i].concentration_score * 100;
-    const isLow = pct < THRESHOLD_PCT;
+    const isLow = pct < thresholdPct;
     if (isLow && runStart === null) {
       runStart = i;
     } else if (!isLow && runStart !== null) {
@@ -94,11 +100,20 @@ export default function SessionSummaryView({
   logs,
   summary,
   isSummaryLoading,
-  onExportCsv,
   onJumpToTimestamp,
   onRestartLecture,
 }: SessionSummaryViewProps) {
-  const reviewSegments = useMemo(() => extractReviewSegments(logs), [logs]);
+  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const uid = useId().replace(/:/g, "");
+  const aboveClipId = `summary-above-thresh-${uid}`;
+
+  const thresholdPct =
+    (logs[logs.length - 1]?.threshold ?? DEFAULT_CONCENTRATION_THRESHOLD) * 100;
+
+  const reviewSegments = useMemo(
+    () => extractReviewSegments(logs, thresholdPct),
+    [logs, thresholdPct]
+  );
 
   const localStats = useMemo(() => {
     if (logs.length === 0) {
@@ -109,7 +124,7 @@ export default function SessionSummaryView({
         logs.length) *
       100;
     const focusedPct =
-      (logs.filter((row) => row.concentration_score * 100 >= THRESHOLD_PCT)
+      (logs.filter((row) => row.concentration_score * 100 >= thresholdPct)
         .length /
         logs.length) *
       100;
@@ -117,7 +132,7 @@ export default function SessionSummaryView({
       meanPct: Number(meanPct.toFixed(1)),
       focusedPct: Number(focusedPct.toFixed(1)),
     };
-  }, [logs]);
+  }, [logs, thresholdPct]);
 
   const W = 720;
   const H = 220;
@@ -145,23 +160,92 @@ export default function SessionSummaryView({
       pct: row.concentration_score * 100,
     }));
 
-    const linePath = points
-      .map((p, idx) => `${idx === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`)
-      .join(" ");
+    const segments = splitByTimeGap(points);
+    const linePath = buildSegmentedLinePath(
+      segments,
+      (t) => mapX(t),
+      (pt) => pt.y
+    );
+    const areaPath = buildSegmentedAreaPath(
+      segments,
+      (t) => mapX(t),
+      (pt) => pt.y,
+      padT + plotH
+    );
+    const isolatedPoints = segments
+      .filter((seg) => seg.length === 1)
+      .map((seg) => seg[0]);
 
-    const areaPath =
-      points.length >= 2
-        ? `${linePath} L${points[points.length - 1].x.toFixed(1)},${(padT + plotH).toFixed(1)} L${points[0].x.toFixed(1)},${(padT + plotH).toFixed(1)} Z`
-        : "";
+    const reviewBands = reviewSegments.map((seg) => {
+      const xStart = mapX(seg.startSec);
+      const xEnd = mapX(seg.endSec);
+      const bandW = Math.max(4, xEnd - xStart);
+      return {
+        x: Math.min(padL + plotW - bandW, xStart),
+        width: bandW,
+        startSec: seg.startSec,
+      };
+    });
 
-    const threshY = mapY(THRESHOLD_PCT);
+    const threshY = mapY(thresholdPct);
     const xTicks = [0, 0.25, 0.5, 0.75, 1].map((ratio) => {
       const t = minT + spanT * ratio;
       return { x: mapX(t), label: formatElapsedMmSs(t) };
     });
 
-    return { points, linePath, areaPath, threshY, xTicks };
-  }, [logs, padL, padT, plotH, plotW]);
+    return {
+      minT,
+      maxT,
+      points,
+      linePath,
+      areaPath,
+      isolatedPoints,
+      reviewBands,
+      threshY,
+      xTicks,
+    };
+  }, [logs, padL, padT, plotH, plotW, reviewSegments, thresholdPct]);
+
+  const hoveredPoint =
+    hoveredIdx !== null && chartGeometry && chartGeometry.points[hoveredIdx]
+      ? chartGeometry.points[hoveredIdx]
+      : null;
+
+  const hoveredSectionTitle = hoveredPoint
+    ? (findSectionAtTime(hoveredPoint.time)?.title ?? "講義本編")
+    : null;
+
+  const handleChartMouseMove = (e: React.MouseEvent<SVGSVGElement>) => {
+    if (!chartGeometry || chartGeometry.points.length === 0) return;
+    const idx = resolveNearestIndexByTime(
+      e,
+      W,
+      padL,
+      plotW,
+      chartGeometry.minT,
+      chartGeometry.maxT,
+      chartGeometry.points
+    );
+    setHoveredIdx(idx);
+  };
+
+  const handleChartClick = (e: React.MouseEvent<SVGSVGElement>) => {
+    if (!chartGeometry || chartGeometry.points.length === 0) return;
+    const idx =
+      hoveredIdx ??
+      resolveNearestIndexByTime(
+        e,
+        W,
+        padL,
+        plotW,
+        chartGeometry.minT,
+        chartGeometry.maxT,
+        chartGeometry.points
+      );
+    if (idx !== null && chartGeometry.points[idx]) {
+      onJumpToTimestamp(chartGeometry.points[idx].time);
+    }
+  };
 
   const meanDisplay =
     summary?.summary_stats.mean_concentration_pct ?? localStats.meanPct;
@@ -175,7 +259,7 @@ export default function SessionSummaryView({
       className="flex-1 min-h-0 overflow-y-auto bg-[#F7F6F2] p-4 sm:p-6"
     >
       <div className="max-w-5xl mx-auto space-y-5">
-        {/* Top bar: single display heading + 1 primary button & 1 quiet text link */}
+        {/* Top bar: single display heading + primary return button */}
         <div className="flex flex-wrap items-end justify-between gap-3 pb-3 border-b border-[#E4E2DC]">
           <h2
             id="session-summary-heading"
@@ -184,14 +268,6 @@ export default function SessionSummaryView({
             視聴ふりかえり
           </h2>
           <div className="flex flex-wrap items-center gap-4">
-            <button
-              type="button"
-              onClick={onExportCsv}
-              disabled={logs.length === 0}
-              className="min-h-[44px] lg:min-h-[34px] px-1 text-xs font-medium text-[#57534E] hover:text-[#18181B] underline underline-offset-4 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0F766E]"
-            >
-              検証ログ CSV を保存（{logs.length}件）
-            </button>
             <button
               type="button"
               onClick={onRestartLecture}
@@ -235,7 +311,9 @@ export default function SessionSummaryView({
               </p>
             </div>
             <div className="rounded-[4px] bg-[#F7F6F2] border border-[#E4E2DC] px-3.5 py-3">
-              <p className="text-[11px] text-[#57534E]">集中維持割合（≥51.8%）</p>
+              <p className="text-[11px] text-[#57534E]">
+                集中維持割合（≥{thresholdPct.toFixed(1)}%）
+              </p>
               <p className="text-2xl font-mono font-bold tabular-nums text-[#0F766E] mt-0.5">
                 {focusedDisplay.toFixed(1)}%
               </p>
@@ -255,21 +333,38 @@ export default function SessionSummaryView({
             <h3 className="text-sm font-semibold text-[#18181B]">
               集中度推移（0% 〜 100%）
             </h3>
-            <span className="text-[11px] text-[#57534E]">
-              破線: 判定閾値 51.75%
-            </span>
+            <div className="flex flex-wrap items-center gap-3 text-[11px] text-[#57534E]">
+              {reviewSegments.length > 0 && (
+                <span className="inline-flex items-center gap-1.5">
+                  <span
+                    className="inline-block w-2.5 h-2.5 rounded-[2px] bg-[#FEE2E2] border border-[#FECACA]"
+                    aria-hidden="true"
+                  />
+                  復習推奨区間
+                </span>
+              )}
+              <span>破線: 判定閾値 {thresholdPct.toFixed(2)}%</span>
+              {chartGeometry && (
+                <span className="hidden sm:inline text-[#0F766E]">
+                  クリックで該当箇所へ移動
+                </span>
+              )}
+            </div>
           </div>
 
           {chartGeometry ? (
-            <figure className="w-full">
+            <figure className="relative w-full">
               <svg
                 viewBox={`0 0 ${W} ${H}`}
                 role="img"
-                aria-label={`講義全体を通じた集中度推移グラフ。平均集中度は${meanDisplay.toFixed(1)}パーセントです。`}
-                className="w-full h-auto block"
+                aria-label={`講義全体を通じた集中度推移グラフ。平均集中度は${meanDisplay.toFixed(1)}パーセントです。グラフをクリックするとその箇所から見直せます。`}
+                onMouseMove={handleChartMouseMove}
+                onMouseLeave={() => setHoveredIdx(null)}
+                onClick={handleChartClick}
+                className="w-full h-auto block cursor-pointer select-none"
               >
                 <defs>
-                  <clipPath id="summary-above-thresh">
+                  <clipPath id={aboveClipId}>
                     <rect
                       x={padL}
                       y={padT}
@@ -279,18 +374,33 @@ export default function SessionSummaryView({
                   </clipPath>
                 </defs>
 
+                {/* 低集中（復習推奨）区間の背景ハイライト */}
+                {chartGeometry.reviewBands.map((band, idx) => (
+                  <rect
+                    key={`${band.startSec}-${idx}`}
+                    x={band.x}
+                    y={padT}
+                    width={band.width}
+                    height={plotH}
+                    fill="#FEE2E2"
+                    fillOpacity={0.55}
+                  />
+                ))}
+
                 {[0, 25, 50, 75, 100].map((pct) => {
                   const y = padT + (1 - pct / 100) * plotH;
                   return (
                     <g key={pct}>
-                      <line
-                        x1={padL}
-                        x2={padL + plotW}
-                        y1={y}
-                        y2={y}
-                        stroke="#E4E2DC"
-                        strokeWidth={1}
-                      />
+                      {pct !== 50 && (
+                        <line
+                          x1={padL}
+                          x2={padL + plotW}
+                          y1={y}
+                          y2={y}
+                          stroke="#E4E2DC"
+                          strokeWidth={1}
+                        />
+                      )}
                       <text
                         x={padL - 8}
                         y={y + 3.5}
@@ -310,7 +420,7 @@ export default function SessionSummaryView({
                     d={chartGeometry.areaPath}
                     fill="#0F766E"
                     fillOpacity={0.12}
-                    clipPath="url(#summary-above-thresh)"
+                    clipPath={`url(#${aboveClipId})`}
                   />
                 )}
 
@@ -324,14 +434,50 @@ export default function SessionSummaryView({
                   strokeDasharray="4 4"
                 />
 
-                <path
-                  d={chartGeometry.linePath}
-                  fill="none"
-                  stroke="#18181B"
-                  strokeWidth={2}
-                  strokeLinejoin="round"
-                  strokeLinecap="round"
-                />
+                {chartGeometry.linePath && (
+                  <path
+                    d={chartGeometry.linePath}
+                    fill="none"
+                    stroke="#18181B"
+                    strokeWidth={2}
+                    strokeLinejoin="round"
+                    strokeLinecap="round"
+                  />
+                )}
+
+                {chartGeometry.isolatedPoints.map((pt) => (
+                  <circle
+                    key={pt.time}
+                    cx={pt.x}
+                    cy={pt.y}
+                    r={2.5}
+                    fill="#18181B"
+                  />
+                ))}
+
+                {hoveredPoint && (
+                  <g>
+                    <line
+                      x1={hoveredPoint.x}
+                      x2={hoveredPoint.x}
+                      y1={padT}
+                      y2={padT + plotH}
+                      stroke="#78716C"
+                      strokeWidth={1}
+                      strokeDasharray="2 2"
+                    />
+                    <circle
+                      cx={hoveredPoint.x}
+                      cy={hoveredPoint.y}
+                      r={4}
+                      fill={
+                        hoveredPoint.pct >= thresholdPct ? "#0F766E" : "#B91C1C"
+                      }
+                      stroke="#FFFFFF"
+                      strokeWidth={1.75}
+                    />
+                  </g>
+                )}
 
                 {chartGeometry.xTicks.map((tick, idx) => (
                   <text
@@ -353,6 +499,33 @@ export default function SessionSummaryView({
                   </text>
                 ))}
               </svg>
+
+              {hoveredPoint && (
+                <div
+                  className="pointer-events-none absolute top-1.5 z-20 -translate-x-1/2 rounded-[4px] border border-[#E4E2DC] bg-[#FFFFFF] px-2.5 py-1 text-[11px] text-[#18181B] shadow-sm whitespace-nowrap"
+                  style={{
+                    left: `${clampTooltipLeftPct(hoveredPoint.x, W)}%`,
+                  }}
+                >
+                  <div className="flex items-center gap-2 font-mono tabular-nums">
+                    <span className="text-[#57534E]">
+                      {formatElapsedMmSs(hoveredPoint.time)}
+                    </span>
+                    <span
+                      className={`font-semibold ${
+                        hoveredPoint.pct >= thresholdPct
+                          ? "text-[#0F766E]"
+                          : "text-[#B91C1C]"
+                      }`}
+                    >
+                      {hoveredPoint.pct.toFixed(1)}%
+                    </span>
+                  </div>
+                  <div className="text-[10px] text-[#57534E] truncate max-w-[220px]">
+                    {hoveredSectionTitle}（クリックで見直す）
+                  </div>
+                </div>
+              )}
             </figure>
           ) : (
             <div className="rounded-[4px] border border-dashed border-[#C7C3B9] bg-[#F7F6F2] py-8 text-center text-xs text-[#57534E]">
@@ -368,7 +541,7 @@ export default function SessionSummaryView({
               復習タイムスタンプ
             </h3>
             <span className="text-[11px] text-[#57534E]">
-              51.75% 未満の連続区間
+              {thresholdPct.toFixed(2)}% 未満の連続区間
             </span>
           </div>
 

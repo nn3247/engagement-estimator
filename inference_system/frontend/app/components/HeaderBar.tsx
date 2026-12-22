@@ -187,7 +187,7 @@ export default function HeaderBar({
         {/* Left: Brand Title, Mode Tabs & Real State Indicator */}
         <div className="flex flex-wrap items-center gap-3.5">
           <h1 className="font-display text-[16px] sm:text-[17px] font-bold tracking-tight text-[#18181B] whitespace-nowrap">
-            集中度アシスト
+            Study Tuner
           </h1>
 
           {/* Mode Tabs (WAI-ARIA tablist) */}

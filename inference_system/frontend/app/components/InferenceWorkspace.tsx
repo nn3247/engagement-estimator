@@ -261,7 +261,6 @@ export default function InferenceWorkspace() {
             onFinishSession={handleFinishLecture}
             onDismissRefreshSuggestion={dismissRefreshSuggestion}
             onResetToReady={handleResetToReady}
-            onExportCsv={handleExportCsv}
           />
         </div>
 

@@ -5,9 +5,18 @@
 
 "use client";
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ChartPoint, WsPredictionMessage } from "../../types";
-import { formatElapsedMmSs } from "../charts/chartUtils";
+import {
+  DEFAULT_CONCENTRATION_THRESHOLD,
+  MIN_REALTIME_SPAN_SEC,
+  buildSegmentedAreaPath,
+  buildSegmentedLinePath,
+  computeRealtimeTimeDomain,
+  formatElapsedMmSs,
+  resolveNearestIndexByTime,
+  splitByTimeGap,
+} from "../charts/chartUtils";
 
 interface AssistConcentrationPanelProps {
   data: ChartPoint[];
@@ -18,7 +27,6 @@ interface AssistConcentrationPanelProps {
   onToggle: () => void;
 }
 
-const THRESHOLD_PCT = 51.75;
 const TREND_HALF_WINDOW_SEC = 5.0;
 const TREND_DEADBAND_PCT = 3.0;
 
@@ -78,6 +86,8 @@ export default function AssistConcentrationPanel({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ width: 640, height: 150 });
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const uid = useId().replace(/:/g, "");
+  const aboveClipId = `assist-conc-above-${uid}`;
 
   useEffect(() => {
     if (!isOpen) return;
@@ -105,6 +115,10 @@ export default function AssistConcentrationPanel({
   const latestPct = latestPrediction
     ? latestPrediction.concentration_score * 100
     : null;
+  const thresholdPct =
+    (latestPrediction?.threshold ??
+      data[data.length - 1]?.threshold ??
+      DEFAULT_CONCENTRATION_THRESHOLD) * 100;
   const trend = useMemo(() => computeConcentrationTrend(data), [data]);
 
   const padL = 40;
@@ -116,11 +130,13 @@ export default function AssistConcentrationPanel({
 
   const geometry = useMemo(() => {
     if (data.length === 0) return null;
-    const minT = data[0].time;
-    const maxT = Math.max(minT + 1, data[data.length - 1].time);
-    const spanT = maxT - minT;
+    const { xMin, xMax } = computeRealtimeTimeDomain(
+      data,
+      MIN_REALTIME_SPAN_SEC
+    );
+    const spanT = Math.max(1e-6, xMax - xMin);
 
-    const mapX = (t: number) => padL + ((t - minT) / spanT) * plotW;
+    const mapX = (t: number) => padL + ((t - xMin) / spanT) * plotW;
     const mapY = (pct: number) =>
       padT + (1 - Math.min(100, Math.max(0, pct)) / 100) * plotH;
 
@@ -132,26 +148,39 @@ export default function AssistConcentrationPanel({
       isConcentrated: d.is_concentrated,
     }));
 
-    const linePath = points
-      .map(
-        (p, idx) =>
-          `${idx === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`
-      )
-      .join(" ");
+    const segments = splitByTimeGap(points);
+    const linePath = buildSegmentedLinePath(
+      segments,
+      (t) => mapX(t),
+      (pt) => pt.y
+    );
+    const areaPath = buildSegmentedAreaPath(
+      segments,
+      (t) => mapX(t),
+      (pt) => pt.y,
+      padT + plotH
+    );
+    const isolatedPoints = segments
+      .filter((seg) => seg.length === 1)
+      .map((seg) => seg[0]);
 
-    const areaPath =
-      points.length >= 2
-        ? `${linePath} L${points[points.length - 1].x.toFixed(1)},${(padT + plotH).toFixed(1)} L${points[0].x.toFixed(1)},${(padT + plotH).toFixed(1)} Z`
-        : "";
-
-    const threshY = mapY(THRESHOLD_PCT);
+    const threshY = mapY(thresholdPct);
     const xTicks = [0, 0.5, 1].map((r) => {
-      const t = minT + spanT * r;
+      const t = xMin + spanT * r;
       return { x: mapX(t), label: formatElapsedMmSs(t) };
     });
 
-    return { points, linePath, areaPath, threshY, xTicks };
-  }, [data, padL, padT, plotH, plotW]);
+    return {
+      xMin,
+      xMax,
+      points,
+      linePath,
+      areaPath,
+      isolatedPoints,
+      threshY,
+      xTicks,
+    };
+  }, [data, padL, padT, plotH, plotW, thresholdPct]);
 
   const hoveredPoint =
     hoveredIdx !== null && geometry && geometry.points[hoveredIdx]
@@ -160,18 +189,16 @@ export default function AssistConcentrationPanel({
 
   const handleMouseMove = (e: React.MouseEvent<SVGSVGElement>) => {
     if (!geometry || geometry.points.length === 0) return;
-    const rect = e.currentTarget.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    let bestIdx = 0;
-    let bestDist = Infinity;
-    for (let i = 0; i < geometry.points.length; i++) {
-      const dist = Math.abs(geometry.points[i].x - x);
-      if (dist < bestDist) {
-        bestDist = dist;
-        bestIdx = i;
-      }
-    }
-    setHoveredIdx(bestIdx);
+    const idx = resolveNearestIndexByTime(
+      e,
+      size.width,
+      padL,
+      plotW,
+      geometry.xMin,
+      geometry.xMax,
+      geometry.points
+    );
+    setHoveredIdx(idx);
   };
 
   return (
@@ -220,7 +247,7 @@ export default function AssistConcentrationPanel({
           </div>
           {isOpen && (
             <span className="hidden sm:inline text-[10px] text-[#57534E]">
-              直近120秒 / 閾値 51.8%
+              直近120秒 / 閾値 {thresholdPct.toFixed(1)}%
             </span>
           )}
           <span className="text-[11px] text-[#57534E]">
@@ -298,7 +325,7 @@ export default function AssistConcentrationPanel({
                 className="block w-full h-full"
               >
                 <defs>
-                  <clipPath id="assist-conc-above">
+                  <clipPath id={aboveClipId}>
                     <rect
                       x={padL}
                       y={padT}
@@ -312,14 +339,16 @@ export default function AssistConcentrationPanel({
                   const y = padT + (1 - pct / 100) * plotH;
                   return (
                     <g key={pct}>
-                      <line
-                        x1={padL}
-                        x2={padL + plotW}
-                        y1={y}
-                        y2={y}
-                        stroke="#E4E2DC"
-                        strokeWidth={1}
-                      />
+                      {pct !== 50 && (
+                        <line
+                          x1={padL}
+                          x2={padL + plotW}
+                          y1={y}
+                          y2={y}
+                          stroke="#E4E2DC"
+                          strokeWidth={1}
+                        />
+                      )}
                       <text
                         x={padL - 6}
                         y={y + 3}
@@ -339,7 +368,7 @@ export default function AssistConcentrationPanel({
                     d={geometry.areaPath}
                     fill="#0F766E"
                     fillOpacity={0.14}
-                    clipPath="url(#assist-conc-above)"
+                    clipPath={`url(#${aboveClipId})`}
                   />
                 )}
 
@@ -353,14 +382,38 @@ export default function AssistConcentrationPanel({
                   strokeDasharray="3 3"
                 />
 
-                <path
-                  d={geometry.linePath}
-                  fill="none"
-                  stroke="#18181B"
-                  strokeWidth={1.8}
-                  strokeLinejoin="round"
-                  strokeLinecap="round"
-                />
+                {geometry.linePath && (
+                  <path
+                    d={geometry.linePath}
+                    fill="none"
+                    stroke="#18181B"
+                    strokeWidth={1.8}
+                    strokeLinejoin="round"
+                    strokeLinecap="round"
+                  />
+                )}
+
+                {geometry.isolatedPoints.map((pt) => (
+                  <circle
+                    key={pt.time}
+                    cx={pt.x}
+                    cy={pt.y}
+                    r={2.2}
+                    fill="#18181B"
+                  />
+                ))}
+
+                {geometry.points.length > 0 && (() => {
+                  const latestPt = geometry.points[geometry.points.length - 1];
+                  return (
+                    <circle
+                      cx={latestPt.x}
+                      cy={latestPt.y}
+                      r={3}
+                      fill={latestPt.isConcentrated ? "#0F766E" : "#18181B"}
+                    />
+                  );
+                })()}
 
                 {hoveredPoint && (
                   <>

@@ -518,25 +518,37 @@ class RealtimePreprocessor:
         pause_intervals: Optional[Sequence[tuple[float, float]]] = None,
         return_debug_df: bool = False,
         pre_flattened: bool = False,
+        columnar_data: Optional[Mapping[str, Sequence[Any]]] = None,
     ) -> PreprocessResult:
         """Transform raw frames into aligned 15s visual and 45s causal vital features."""
-        if not frames:
-            return PreprocessResult(
-                ready_visual=False,
-                ready_vital_hrv=False,
-                active_duration_sec=0.0,
-                valid_frame_ratio=0.0,
-                nan_ratio_visual_window=1.0,
-            )
-
-        if pre_flattened:
-            flat_rows = frames
+        if columnar_data is not None:
+            if not columnar_data:
+                return PreprocessResult(
+                    ready_visual=False,
+                    ready_vital_hrv=False,
+                    active_duration_sec=0.0,
+                    valid_frame_ratio=0.0,
+                    nan_ratio_visual_window=1.0,
+                )
+            raw_df = pd.DataFrame(columnar_data)
         else:
-            flat_rows = [
-                f["_flat"] if isinstance(f, Mapping) and "_flat" in f else flatten_ws_frame(f)
-                for f in frames
-            ]
-        raw_df = pd.DataFrame(flat_rows)
+            if not frames:
+                return PreprocessResult(
+                    ready_visual=False,
+                    ready_vital_hrv=False,
+                    active_duration_sec=0.0,
+                    valid_frame_ratio=0.0,
+                    nan_ratio_visual_window=1.0,
+                )
+
+            if pre_flattened:
+                flat_rows = frames
+            else:
+                flat_rows = [
+                    f["_flat"] if isinstance(f, Mapping) and "_flat" in f else flatten_ws_frame(f)
+                    for f in frames
+                ]
+            raw_df = pd.DataFrame(flat_rows)
         if raw_df.empty:
             return PreprocessResult(
                 ready_visual=False,
@@ -749,15 +761,20 @@ class RealtimePreprocessor:
                         center=self.config.rppg_calib_center,
                     )
 
-        # ── 3. Merge LM & RGB 50Hz DataFrames ────────────────────────────────
-        df_merged = (
-            _merge_lm_rgb_in_memory(df_lm_calib, df_hr)
-            if not df_hr.empty
-            else df_lm_calib.copy()
-        )
+        # ── 3. Merge LM & RGB 50Hz DataFrames (debug 出力時のみ実行、本番高速パスでは省略) ──
+        df_merged: Optional[pd.DataFrame] = None
+        if return_debug_df:
+            df_merged = (
+                _merge_lm_rgb_in_memory(df_lm_calib, df_hr)
+                if not df_hr.empty
+                else df_lm_calib.copy()
+            )
+            df_vis_source = df_merged
+        else:
+            df_vis_source = df_lm_calib
 
         # ── 4. Tail 15s Window & Explicit Stats ──────────────────────────────
-        if len(df_merged) < win_steps or not set(VISUAL_6_COLS).issubset(df_merged.columns):
+        if len(df_vis_source) < win_steps or not set(VISUAL_6_COLS).issubset(df_vis_source.columns):
             return PreprocessResult(
                 ready_visual=False,
                 ready_vital_hrv=False,
@@ -775,7 +792,7 @@ class RealtimePreprocessor:
                 debug_df=df_merged if return_debug_df else None,
             )
 
-        sub_df = df_merged.iloc[-win_steps:]
+        sub_df = df_vis_source.iloc[-win_steps:]
         raw_window_data = sub_df[list(VISUAL_6_COLS)].to_numpy(dtype=np.float64)
         # H-8: Normalize ±inf to NaN before computing missingness ratio and interpolation
         if not np.isfinite(raw_window_data).all():
@@ -820,13 +837,21 @@ class RealtimePreprocessor:
         visual_window = window_filled[np.newaxis, :, :]  # (1, 750, 6)
         visual_stats_16d = _compute_visual_stats_16d(window_filled)
 
-        bpm_val = _last_finite_value(sub_df, "bpm")
-        bpm_diff_val = _last_finite_value(sub_df, "bpm_diff")
-        bpm_base_10s_val = _last_finite_value(sub_df, "bpm_base_10s")
+        # 本番高速パスでは merge を省略し、df_hr の末尾 win_steps から直接 BPM 系を取得
+        if return_debug_df:
+            sub_hr_df = sub_df
+        elif not df_hr.empty:
+            sub_hr_df = df_hr.iloc[-win_steps:]
+        else:
+            sub_hr_df = df_hr
+
+        bpm_val = _last_finite_value(sub_hr_df, "bpm")
+        bpm_diff_val = _last_finite_value(sub_hr_df, "bpm_diff")
+        bpm_base_10s_val = _last_finite_value(sub_hr_df, "bpm_base_10s")
         bpm_base_mean = (
-            float(np.nanmean(sub_df["bpm_base_10s"]))
-            if "bpm_base_10s" in sub_df.columns
-            and np.isfinite(sub_df["bpm_base_10s"]).any()
+            float(np.nanmean(sub_hr_df["bpm_base_10s"]))
+            if "bpm_base_10s" in sub_hr_df.columns
+            and np.isfinite(sub_hr_df["bpm_base_10s"]).any()
             else float("nan")
         )
 
@@ -898,6 +923,7 @@ def run_preprocess_worker(
     mean_landmarks: Optional[Mapping[str, Any]] = None,
     calib_dict: Optional[Mapping[str, float]] = None,
     pause_intervals: Optional[Sequence[tuple[float, float]]] = None,
+    columnar_data: Optional[Mapping[str, Sequence[Any]]] = None,
 ) -> PreprocessResult:
     """Top-level picklable worker for ``ProcessPoolExecutor`` (C-1 GIL elimination)."""
     key = _config_cache_key(pre_cfg)
@@ -913,4 +939,5 @@ def run_preprocess_worker(
         pause_intervals=pause_intervals,
         return_debug_df=False,
         pre_flattened=True,
+        columnar_data=columnar_data,
     )

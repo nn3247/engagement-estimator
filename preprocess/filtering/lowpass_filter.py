@@ -60,29 +60,27 @@ def apply_lowpass_to_dataframe(
 ) -> pd.DataFrame:
     """
     DataFrame内の各データ列の特性に合わせたカットオフ周波数でローパスフィルタを一括適用します。
-    欠損のない同一カットオフ列群は 2D 行列として一括 filtfilt することで高速化します。
+    欠損のない同一カットオフ列群は 2D 行列として一括 filtfilt し、1 回で DataFrame を構築します。
     """
-    df_filtered = df.copy()
     skip_cols = {"time", "clientEpochMs", "clientPerfMs", "label", "username"}
     nyquist = 0.5 * fs
     order = 2
     min_valid = order * 3
 
-    # 同一カットオフかつ欠損なしの列群をまとめて 2D filtfilt する
+    out_cols: dict[str, np.ndarray] = {}
     grouped_clean: dict[float, list[str]] = {}
     nan_cols: list[tuple[str, float]] = []
 
-    for col in df_filtered.columns:
-        if col in skip_cols:
-            continue
-        if not np.issubdtype(df_filtered[col].dtype, np.number):
+    for col in df.columns:
+        arr = df[col].to_numpy(copy=False)
+        if col in skip_cols or not np.issubdtype(arr.dtype, np.number):
+            out_cols[col] = arr.copy()
             continue
         cutoff = _resolve_col_cutoff(col, default_cutoff)
-        if cutoff / nyquist >= 1.0:
+        if cutoff / nyquist >= 1.0 or len(arr) < min_valid:
+            out_cols[col] = arr.copy()
             continue
-        vals = df_filtered[col].to_numpy(dtype=np.float64, copy=False)
-        if len(vals) < min_valid:
-            continue
+        vals = arr.astype(np.float64, copy=False)
         if np.isnan(vals).any():
             nan_cols.append((col, cutoff))
         else:
@@ -90,14 +88,15 @@ def apply_lowpass_to_dataframe(
 
     for cutoff, cols in grouped_clean.items():
         b, a = _butter_lowpass_coeffs(order, float(cutoff / nyquist))
-        mat = df_filtered[cols].to_numpy(dtype=np.float64)
+        mat = df[cols].to_numpy(dtype=np.float64, copy=False)
         filt_mat = filtfilt(b, a, mat, axis=0)
         for i, col in enumerate(cols):
-            df_filtered[col] = filt_mat[:, i]
+            out_cols[col] = filt_mat[:, i]
 
     for col, cutoff in nan_cols:
-        df_filtered[col] = apply_butterworth_lowpass(
-            df_filtered[col], cutoff=cutoff, fs=fs, order=order
+        out_cols[col] = apply_butterworth_lowpass(
+            df[col], cutoff=cutoff, fs=fs, order=order
         )
 
-    return df_filtered
+    ordered = {col: out_cols[col] for col in df.columns}
+    return pd.DataFrame(ordered, index=df.index)

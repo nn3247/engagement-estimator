@@ -83,13 +83,22 @@ export default function InferenceApp() {
   }
 
   return (
-    <main className="h-dvh max-h-dvh overflow-hidden flex flex-col items-center bg-[#F7F6F2] text-[#18181B] p-4 sm:p-5">
-      <div className="w-full max-w-3xl flex-1 min-h-0 flex flex-col gap-3.5">
-        <div className="shrink-0 text-left">
-          <h1 className="font-display text-xl sm:text-2xl font-bold text-[#18181B] tracking-tight">
-            利用規約・プライバシーポリシーの確認
-          </h1>
+    <div className="h-dvh max-h-dvh overflow-hidden flex flex-col bg-[#F7F6F2] text-[#18181B]">
+      <header className="shrink-0 w-full bg-[#FFFFFF] border-b border-[#E4E2DC] px-3 sm:px-5 py-2.5">
+        <div className="max-w-[1600px] mx-auto flex items-center justify-start">
+          <span className="font-display text-[16px] sm:text-[17px] font-bold tracking-tight text-[#18181B] whitespace-nowrap">
+            Study Tuner
+          </span>
         </div>
+      </header>
+
+      <main className="flex-1 min-h-0 overflow-hidden flex flex-col items-center p-4 sm:p-5">
+        <div className="w-full max-w-3xl flex-1 min-h-0 flex flex-col gap-3.5">
+          <div className="shrink-0 text-center">
+            <h1 className="font-display text-xl sm:text-2xl font-bold text-[#18181B] tracking-tight">
+              利用規約・プライバシーポリシーの確認
+            </h1>
+          </div>
 
         <div className="flex-1 min-h-0 flex flex-col gap-3">
           {/* 1. 利用規約 */}
@@ -155,7 +164,8 @@ export default function InferenceApp() {
         >
           同意して開始する
         </button>
-      </div>
-    </main>
+        </div>
+      </main>
+    </div>
   );
 }
