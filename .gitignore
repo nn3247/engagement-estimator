@@ -142,6 +142,9 @@ report.md
 *_importance*.md
 *_evaluation.md
 
+# 要件定義ドキュメントは除外しない
+!evaluation/docs/*.md
+
 # 生成プロット・画像（機械学習・評価グラフ）
 *plots*.png
 *plot*.png
