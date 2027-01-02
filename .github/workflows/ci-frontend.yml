@@ -1,0 +1,155 @@
+name: Frontend CI
+
+on:
+  push:
+    branches: [main, develop]
+    paths:
+      - "inference_system/frontend/**"
+      - "data_collect/**"
+      - "data_collect_eval/**"
+      - "tetris/**"
+      - ".github/workflows/ci-frontend.yml"
+  pull_request:
+    branches: [main, develop]
+    paths:
+      - "inference_system/frontend/**"
+      - "data_collect/**"
+      - "data_collect_eval/**"
+      - "tetris/**"
+      - ".github/workflows/ci-frontend.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ci-frontend-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  detect-changes:
+    name: Detect changed Next.js apps
+    runs-on: ubuntu-latest
+    outputs:
+      apps: ${{ steps.filter.outputs.apps }}
+      has_changes: ${{ steps.filter.outputs.has_changes }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Select target frontend apps
+        id: filter
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          CURRENT_SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+
+          ALL_APPS = [
+              {"name": "inference-frontend", "dir": "inference_system/frontend", "has_lint": True},
+              {"name": "data-collect", "dir": "data_collect", "has_lint": True},
+              {"name": "data-collect-eval", "dir": "data_collect_eval", "has_lint": True},
+              # tetris/package.json has no eslint/eslint-config-next in devDependencies yet.
+              {"name": "tetris", "dir": "tetris", "has_lint": False},
+          ]
+
+          event = os.environ.get("EVENT_NAME", "")
+          zero_sha = "0" * 40
+          run_all = event == "workflow_dispatch"
+          changed_files = []
+
+          if not run_all:
+              if event == "pull_request":
+                  base = os.environ.get("PR_BASE_SHA", "")
+                  head = os.environ.get("PR_HEAD_SHA", "HEAD")
+                  diff_range = [base, head] if base else []
+              else:
+                  before = os.environ.get("PUSH_BEFORE_SHA", "")
+                  head = os.environ.get("CURRENT_SHA", "HEAD")
+                  diff_range = [before, head] if before and before != zero_sha else []
+
+              if not diff_range:
+                  run_all = True
+              else:
+                  res = subprocess.run(
+                      ["git", "diff", "--name-only", *diff_range],
+                      check=True,
+                      capture_output=True,
+                      text=True,
+                  )
+                  changed_files = [line.strip() for line in res.stdout.splitlines() if line.strip()]
+                  if ".github/workflows/ci-frontend.yml" in changed_files:
+                      run_all = True
+
+          if run_all:
+              selected = ALL_APPS
+          else:
+              selected = [
+                  app
+                  for app in ALL_APPS
+                  if any(path.startswith(f"{app['dir']}/") for path in changed_files)
+              ]
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"apps={json.dumps(selected)}\n")
+              fh.write(f"has_changes={'true' if selected else 'false'}\n")
+          print("Selected frontend apps:", [a["dir"] for a in selected])
+          PY
+
+  build-and-lint:
+    name: Check (${{ matrix.app.name }})
+    needs: detect-changes
+    if: needs.detect-changes.outputs.has_changes == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        app: ${{ fromJson(needs.detect-changes.outputs.apps) }}
+    defaults:
+      run:
+        working-directory: ${{ matrix.app.dir }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: ${{ matrix.app.dir }}/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript type check
+        run: npx tsc --noEmit
+
+      - name: Run ESLint
+        if: matrix.app.has_lint
+        run: npm run lint
+
+      - name: Run Next.js production build
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
+          NEXT_PUBLIC_FIREBASE_API_KEY: "ci-dummy-api-key"
+          NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN: "ci-dummy.firebaseapp.com"
+          NEXT_PUBLIC_FIREBASE_PROJECT_ID: "ci-dummy-project"
+          NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET: "ci-dummy.appspot.com"
+          NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID: "000000000000"
+          NEXT_PUBLIC_FIREBASE_APP_ID: "1:000000000000:web:000000000000"
+          NEXT_PUBLIC_BACKEND_HTTP_URL: "http://localhost:8080"
+          NEXT_PUBLIC_BACKEND_WS_URL: "ws://localhost:8080/ws/infer"
+          NEXT_PUBLIC_SURVEY_FORM_NORMAL_URL: "https://example.com/survey-normal"
+          NEXT_PUBLIC_SURVEY_FORM_CUSTOM_URL: "https://example.com/survey-custom"
+          NEXT_PUBLIC_SURVEY_FORM_SUBJECT_ENTRY_ID: "entry.000000"
+        run: npm run build
