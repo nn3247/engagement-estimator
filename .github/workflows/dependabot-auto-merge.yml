@@ -1,52 +1,76 @@
 name: Dependabot Auto-Merge
 
 on:
-  pull_request_target:
-    branches: [develop]
-    types: [opened, reopened, synchronize, ready_for_review]
+  workflow_run:
+    workflows:
+      - "Python CI"
+      - "Frontend CI"
+      - "Security Secret Scan"
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: "Specific Dependabot PR number targeting develop (leave blank for all open)"
+        required: false
+        default: ""
+      dry_run:
+        description: "Evaluate policy only without merging or commenting"
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
-  group: dependabot-auto-merge-pr-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: dependabot-auto-merge-${{ github.event.workflow_run.head_sha || github.run_id }}
+  cancel-in-progress: false
 
 permissions:
   contents: write
   pull-requests: write
   checks: read
+  actions: read
 
 jobs:
   auto-merge:
     name: Dependabot Auto-Merge
     runs-on: ubuntu-latest
     if: >-
-      github.actor == 'dependabot[bot]' &&
-      github.event.pull_request.user.login == 'dependabot[bot]' &&
-      !github.event.pull_request.draft
+      github.event_name == 'workflow_dispatch' ||
+      (
+        github.event.workflow_run.event == 'pull_request' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.actor.login == 'dependabot[bot]'
+      )
     steps:
-      - name: Fetch Dependabot metadata
-        id: metadata
-        uses: dependabot/fetch-metadata@v3.1.0
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Evaluate auto-merge eligibility
-        id: policy
+      - name: Evaluate Dependabot PRs and auto-merge eligible updates
         shell: bash
         env:
-          UPDATE_TYPE: ${{ steps.metadata.outputs.update-type }}
-          DEPENDENCY_NAMES: ${{ steps.metadata.outputs.dependency-names }}
-          PREV_VERSION: ${{ steps.metadata.outputs.previous-version }}
-          NEW_VERSION: ${{ steps.metadata.outputs.new-version }}
-          MAINTAINER_CHANGES: ${{ steps.metadata.outputs.maintainer-changes }}
-          UPDATED_DEPS_JSON: ${{ steps.metadata.outputs.updated-dependencies-json }}
-          PR_TITLE: ${{ github.event.pull_request.title }}
-          PR_BODY: ${{ github.event.pull_request.body }}
-          PR_LABELS_JSON: ${{ toJson(github.event.pull_request.labels.*.name) }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          INPUT_PR_NUMBER: ${{ inputs.pr_number }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          SELF_JOB_NAME: "Dependabot Auto-Merge"
         run: |
           python3 - <<'PY'
           import json
           import os
           import re
+          import subprocess
+          import sys
+          import tempfile
+          import time
+
+          REPO = os.environ["REPO"]
+          OWNER = REPO.split("/", 1)[0]
+          EVENT_NAME = os.environ["EVENT_NAME"]
+          RUN_HEAD_SHA = os.environ.get("RUN_HEAD_SHA", "").strip()
+          RUN_HEAD_BRANCH = os.environ.get("RUN_HEAD_BRANCH", "").strip()
+          INPUT_PR_NUMBER = os.environ.get("INPUT_PR_NUMBER", "").strip()
+          DRY_RUN = os.environ.get("DRY_RUN", "false").strip().lower() == "true"
+          SELF_JOB_NAME = os.environ.get("SELF_JOB_NAME", "Dependabot Auto-Merge")
+          TARGET_BASE = "develop"
 
           # Core runtime / framework / ML / biosignal packages always require manual review.
           CORE_PACKAGES = {
@@ -87,294 +111,385 @@ jobs:
               "opencv-python-headless",
           }
 
-          def normalize_pkg(name: str) -> str:
-              n = name.strip().lower()
-              # Normalize Python PEP 503 separators while preserving npm @scope/name.
-              if not n.startswith("@"):
-                  n = re.sub(r"[-_.]+", "-", n)
-              return n
-
-          NORMALIZED_CORE = {normalize_pkg(p) for p in CORE_PACKAGES}
-
-          def strip_v(ver: str) -> str:
-              return (ver or "").strip().lstrip("vV")
-
-          def is_zero_major(ver: str) -> bool:
-              v = strip_v(ver)
-              return v == "0" or v.startswith("0.")
-
-          def is_zero_minor(ver: str) -> bool:
-              v = strip_v(ver)
-              return v.startswith("0.0.")
-
-          reasons: list[str] = []
-
-          update_type = os.environ.get("UPDATE_TYPE", "").strip()
-          if update_type == "version-update:semver-major":
-              reasons.append("メジャーアップデート（semver-major）のため手動レビュー対象")
-          elif update_type not in {"version-update:semver-minor", "version-update:semver-patch"}:
-              reasons.append(f"SemVer 種別が自動マージ対象外（`{update_type or 'unknown'}`）")
-
-          # Security update detection (labels + advisory patterns in PR title/body).
-          try:
-              labels = json.loads(os.environ.get("PR_LABELS_JSON") or "[]")
-          except json.JSONDecodeError:
-              labels = []
-          lower_labels = {str(lbl).strip().lower() for lbl in labels}
-          if "security" in lower_labels:
-              reasons.append("セキュリティアップデート（`security` ラベル付与）のため手動レビュー対象")
-
-          text = f"{os.environ.get('PR_TITLE', '')}\n{os.environ.get('PR_BODY', '')}"
-          security_patterns = [
+          ALLOWED_CONCLUSIONS = {"success", "skipped", "neutral"}
+          SECURITY_PATTERNS = [
               r"\bCVE-\d{4}-\d{4,}\b",
               r"\bGHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}\b",
               r"fixes a vulnerability",
               r"dependabot alert",
               r"security update",
           ]
-          if any(re.search(pat, text, flags=re.IGNORECASE) for pat in security_patterns):
-              reasons.append("セキュリティアップデート（脆弱性アラート由来）のため手動レビュー対象")
 
-          if os.environ.get("MAINTAINER_CHANGES", "").strip().lower() == "true":
-              reasons.append("パッケージのメンテナー変更が検出されたため手動レビュー対象")
 
-          # Parse per-dependency metadata (handles both single and grouped updates).
-          deps: list[dict] = []
-          raw_json = os.environ.get("UPDATED_DEPS_JSON", "").strip()
-          if raw_json:
-              try:
-                  parsed = json.loads(raw_json)
-                  if isinstance(parsed, list):
-                      deps = parsed
-              except json.JSONDecodeError:
-                  pass
+          def normalize_pkg(name: str) -> str:
+              n = name.strip().lower()
+              if not n.startswith("@"):
+                  n = re.sub(r"[-_.]+", "-", n)
+              return n
 
-          if not deps:
-              names = [n.strip() for n in os.environ.get("DEPENDENCY_NAMES", "").split(",") if n.strip()]
-              for name in names:
-                  deps.append(
+
+          NORMALIZED_CORE = {normalize_pkg(p) for p in CORE_PACKAGES}
+
+
+          def strip_v(ver: str) -> str:
+              return (ver or "").strip().lstrip("vV")
+
+
+          def is_zero_major(ver: str) -> bool:
+              v = strip_v(ver)
+              return v == "0" or v.startswith("0.")
+
+
+          def is_zero_minor(ver: str) -> bool:
+              v = strip_v(ver)
+              return v.startswith("0.0.")
+
+
+          def gh_api_json(endpoint: str) -> object:
+              res = subprocess.run(
+                  ["gh", "api", endpoint],
+                  check=True,
+                  capture_output=True,
+                  text=True,
+              )
+              return json.loads(res.stdout)
+
+
+          def parse_dependabot_commit_metadata(commit_message: str, pr_title: str) -> list[dict[str, str]]:
+              """Parse Dependabot's embedded YAML metadata block using only stdlib."""
+              # Extract per-package prev/new version hints from commit message or PR title.
+              prev_versions: dict[str, str] = {}
+              new_versions: dict[str, str] = {}
+
+              single_match = re.search(
+                  r"\b[Bb]umps\s+(?:\[([^\]]+)\]\([^)]+\)|(\S+))\s+from\s+(\S+)\s+to\s+(\S+?)\.?(?:\s|$)",
+                  commit_message,
+              )
+              if single_match:
+                  pkg = (single_match.group(1) or single_match.group(2) or "").strip("`")
+                  prev_versions[normalize_pkg(pkg)] = single_match.group(3).rstrip(".")
+                  new_versions[normalize_pkg(pkg)] = single_match.group(4).rstrip(".")
+
+              for m in re.finditer(
+                  r"\b[Uu]pdates\s+`?([^`\s]+)`?\s+from\s+(\S+)\s+to\s+(\S+?)\.?(?:\s|$)",
+                  commit_message,
+              ):
+                  pkg = m.group(1).strip("`")
+                  prev_versions[normalize_pkg(pkg)] = m.group(2).rstrip(".")
+                  new_versions[normalize_pkg(pkg)] = m.group(3).rstrip(".")
+
+              title_match = re.search(
+                  r"\bbump\s+(\S+)\s+from\s+(\S+)\s+to\s+(\S+)",
+                  pr_title,
+                  flags=re.IGNORECASE,
+              )
+              if title_match:
+                  pkg = title_match.group(1).strip("`")
+                  prev_versions.setdefault(normalize_pkg(pkg), title_match.group(2))
+                  new_versions.setdefault(normalize_pkg(pkg), title_match.group(3))
+
+              deps: list[dict[str, str]] = []
+              yaml_block = re.search(
+                  r"^---\s*\n(.*?)\n^\.\.\.\s*$",
+                  commit_message,
+                  flags=re.MULTILINE | re.DOTALL,
+              )
+              if yaml_block:
+                  current: dict[str, str] | None = None
+                  for raw_line in yaml_block.group(1).splitlines():
+                      line = raw_line.strip()
+                      if not line or line.startswith("#") or line == "updated-dependencies:":
+                          continue
+                      if line.startswith("- "):
+                          if current:
+                              deps.append(current)
+                          current = {}
+                          line = line[2:].strip()
+                      if current is None or ":" not in line:
+                          continue
+                      key, val = line.split(":", 1)
+                      key = key.strip()
+                      val = val.strip().strip('"').strip("'")
+                      current[key] = val
+                  if current:
+                      deps.append(current)
+
+              normalized: list[dict[str, str]] = []
+              for dep in deps:
+                  name = dep.get("dependency-name", "").strip()
+                  if not name:
+                      continue
+                  norm = normalize_pkg(name)
+                  normalized.append(
                       {
                           "dependencyName": name,
-                          "updateType": update_type,
-                          "prevVersion": os.environ.get("PREV_VERSION", ""),
-                          "newVersion": os.environ.get("NEW_VERSION", ""),
+                          "dependencyType": dep.get("dependency-type", "").strip(),
+                          "updateType": dep.get("update-type", "").strip(),
+                          "prevVersion": prev_versions.get(norm, ""),
+                          "newVersion": dep.get("dependency-version", "").strip()
+                          or new_versions.get(norm, ""),
                       }
                   )
+              return normalized
 
-          if not deps:
-              reasons.append("更新対象パッケージ情報を取得できなかったため手動レビュー対象")
 
-          matched_core: list[str] = []
-          zero_x_breaking: list[str] = []
+          def evaluate_policy(pr: dict, head_commit: dict) -> tuple[bool, list[str]]:
+              reasons: list[str] = []
 
-          for dep in deps:
-              name = str(dep.get("dependencyName") or dep.get("dependency-name") or "").strip()
-              dep_update_type = str(dep.get("updateType") or dep.get("update-type") or update_type).strip()
-              prev_ver = str(dep.get("prevVersion") or dep.get("prev-version") or "").strip()
-              new_ver = str(dep.get("newVersion") or dep.get("new-version") or "").strip()
+              author_login = (head_commit.get("author") or {}).get("login") or ""
+              verified = bool((head_commit.get("commit", {}).get("verification") or {}).get("verified"))
+              if author_login != "dependabot[bot]" or not verified:
+                  reasons.append(
+                      f"最新コミットの署名・作成者検証に失敗（author=`{author_login}`, verified=`{verified}`）"
+                  )
+                  return False, reasons
 
-              if normalize_pkg(name) in NORMALIZED_CORE:
-                  matched_core.append(name)
+              commit_msg = head_commit.get("commit", {}).get("message") or ""
+              title = pr.get("title") or ""
+              body = pr.get("body") or ""
+              labels = {
+                  str(lbl.get("name", "")).strip().lower()
+                  for lbl in (pr.get("labels") or [])
+              }
 
-              if is_zero_major(prev_ver) or is_zero_major(new_ver):
-                  if dep_update_type != "version-update:semver-patch" or is_zero_minor(prev_ver):
-                      zero_x_breaking.append(f"{name} ({prev_ver} -> {new_ver})")
+              deps = parse_dependabot_commit_metadata(commit_msg, title)
+              if not deps:
+                  reasons.append("更新対象パッケージのメタデータを取得できなかったため手動レビュー対象")
+                  return False, reasons
 
-          if matched_core:
-              uniq = ", ".join(f"`{p}`" for p in sorted(set(matched_core)))
-              reasons.append(f"コア依存パッケージ（{uniq}）の更新のため手動レビュー対象")
+              update_types = [d["updateType"] for d in deps]
+              if "version-update:semver-major" in update_types:
+                  reasons.append("メジャーアップデート（semver-major）のため手動レビュー対象")
+              elif not all(
+                  ut in {"version-update:semver-minor", "version-update:semver-patch"}
+                  for ut in update_types
+              ):
+                  unknown = ", ".join(sorted({ut or "unknown" for ut in update_types}))
+                  reasons.append(f"SemVer 種別が自動マージ対象外（`{unknown}`）")
 
-          if zero_x_breaking:
-              uniq = ", ".join(f"`{p}`" for p in sorted(set(zero_x_breaking)))
-              reasons.append(f"0.x 系パッケージの破壊的リスクがある更新（{uniq}）のため手動レビュー対象")
+              if "security" in labels:
+                  reasons.append("セキュリティアップデート（`security` ラベル付与）のため手動レビュー対象")
 
-          # Deduplicate reasons while preserving order.
-          reasons = list(dict.fromkeys(reasons))
-          eligible = len(reasons) == 0
+              text = f"{title}\n{body}"
+              if any(re.search(pat, text, flags=re.IGNORECASE) for pat in SECURITY_PATTERNS):
+                  reasons.append("セキュリティアップデート（脆弱性アラート由来）のため手動レビュー対象")
 
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
-              fh.write(f"eligible={'true' if eligible else 'false'}\n")
-              fh.write("reasons<<EOF\n")
-              for r in reasons:
-                  fh.write(f"- {r}\n")
-              fh.write("EOF\n")
+              if "Maintainer changes" in body:
+                  reasons.append("パッケージのメンテナー変更が検出されたため手動レビュー対象")
 
-          print(f"Auto-merge eligible: {eligible}")
-          for r in reasons:
-              print(f"  Skip reason: {r}")
-          PY
+              matched_core = [
+                  d["dependencyName"]
+                  for d in deps
+                  if normalize_pkg(d["dependencyName"]) in NORMALIZED_CORE
+              ]
+              if matched_core:
+                  uniq = ", ".join(f"`{p}`" for p in sorted(set(matched_core)))
+                  reasons.append(f"コア依存パッケージ（{uniq}）の更新のため手動レビュー対象")
 
-      - name: Notify manual review required
-        if: steps.policy.outputs.eligible != 'true'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          REASONS: ${{ steps.policy.outputs.reasons }}
-        run: |
-          python3 - <<'PY'
-          import json
-          import os
-          import subprocess
-          import tempfile
+              zero_x_breaking = []
+              for d in deps:
+                  pv = d["prevVersion"]
+                  nv = d["newVersion"]
+                  if is_zero_major(pv) or is_zero_major(nv):
+                      if d["updateType"] != "version-update:semver-patch" or is_zero_minor(pv):
+                          zero_x_breaking.append(f"{d['dependencyName']} ({pv or '?'} -> {nv or '?'})")
+              if zero_x_breaking:
+                  uniq = ", ".join(f"`{p}`" for p in sorted(set(zero_x_breaking)))
+                  reasons.append(f"0.x 系パッケージの破壊的リスクがある更新（{uniq}）のため手動レビュー対象")
 
-          repo = os.environ["REPO"]
-          pr_number = os.environ["PR_NUMBER"]
-          head_sha = os.environ["HEAD_SHA"]
-          reasons = os.environ["REASONS"].strip()
-          marker = f"<!-- dependabot-auto-merge-skip:{head_sha} -->"
+              reasons = list(dict.fromkeys(reasons))
+              return len(reasons) == 0, reasons
 
-          # Avoid duplicate comments for the same commit SHA.
-          existing = subprocess.run(
-              ["gh", "api", f"repos/{repo}/issues/{pr_number}/comments", "--jq", ".[].body"],
-              check=True,
-              capture_output=True,
-              text=True,
-          ).stdout
-          if marker in existing:
-              print("Manual review notice already posted for this commit.")
-              raise SystemExit(0)
 
-          body = (
-              f"{marker}\n"
-              "### 手動レビュー対象（自動マージ除外）\n\n"
-              "この Dependabot PR は以下のポリシー条件に該当するため、自動マージを行わず PR 作成にとどめています。\n\n"
-              f"{reasons}\n\n"
-              "CI の結果と変更内容を確認のうえ、問題なければ手動でマージしてください。\n"
-          )
-
-          with tempfile.NamedTemporaryFile("w", encoding="utf-8", delete=False) as tf:
-              tf.write(body)
-              body_path = tf.name
-
-          subprocess.run(
-              ["gh", "pr", "comment", pr_number, "-R", repo, "--body-file", body_path],
-              check=True,
-          )
-          PY
-
-      - name: Wait for CI checks and auto-merge
-        if: steps.policy.outputs.eligible == 'true'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPO: ${{ github.repository }}
-          PR_URL: ${{ github.event.pull_request.html_url }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          SELF_JOB_NAME: "Dependabot Auto-Merge"
-        run: |
-          python3 - <<'PY'
-          import json
-          import os
-          import subprocess
-          import sys
-          import time
-
-          repo = os.environ["REPO"]
-          pr_url = os.environ["PR_URL"]
-          head_sha = os.environ["HEAD_SHA"]
-          self_job_name = os.environ["SELF_JOB_NAME"]
-
-          ALLOWED_CONCLUSIONS = {"success", "skipped", "neutral"}
-          POLL_INTERVAL_SEC = 15
-          INITIAL_WAIT_SEC = 25
-          MAX_WAIT_SEC = 1200
-          NO_CHECKS_TIMEOUT_SEC = 120
-
-          print(f"Waiting {INITIAL_WAIT_SEC}s for CI checks to register on {head_sha}...")
-          time.sleep(INITIAL_WAIT_SEC)
-
-          start = time.monotonic()
-          while True:
-              elapsed = time.monotonic() - start
-              raw = subprocess.run(
-                  [
-                      "gh",
-                      "api",
-                      f"repos/{repo}/commits/{head_sha}/check-runs?per_page=100",
-                      "--paginate",
-                      "--jq",
-                      ".check_runs[] | {name, status, conclusion}",
-                  ],
+          def post_manual_review_comment(pr_number: int, head_sha: str, reasons: list[str]) -> None:
+              marker = f"<!-- dependabot-auto-merge-skip:{head_sha} -->"
+              existing = subprocess.run(
+                  ["gh", "api", f"repos/{REPO}/issues/{pr_number}/comments", "--jq", ".[].body"],
                   check=True,
                   capture_output=True,
                   text=True,
               ).stdout
-              all_runs = [json.loads(line) for line in raw.splitlines() if line.strip()]
-              check_runs = [
-                  cr
-                  for cr in all_runs
-                  if cr.get("name") != self_job_name
-              ]
+              if marker in existing or "<!-- dependabot-auto-merge-skip:" in existing and head_sha in existing:
+                  print(f"PR #{pr_number}: manual review notice already posted for {head_sha}.")
+                  return
 
-              if not check_runs:
-                  if elapsed >= NO_CHECKS_TIMEOUT_SEC:
-                      print("No CI checks were registered within timeout; aborting auto-merge for safety.", file=sys.stderr)
-                      sys.exit(1)
-                  print(f"[{int(elapsed)}s] Waiting for CI checks to appear...")
-                  time.sleep(POLL_INTERVAL_SEC)
-                  continue
+              bullet_lines = "\n".join(f"- {r}" for r in reasons)
+              body = (
+                  f"{marker}\n"
+                  "### 手動レビュー対象（自動マージ除外）\n\n"
+                  "この Dependabot PR は以下のポリシー条件に該当するため、自動マージを行わず PR 作成にとどめています。\n\n"
+                  f"{bullet_lines}\n\n"
+                  "CI の結果と変更内容を確認のうえ、問題なければ手動でマージしてください。\n"
+              )
+              if DRY_RUN:
+                  print(f"[DRY RUN] Would post manual review comment on PR #{pr_number}:\n{body}")
+                  return
 
-              pending = [cr["name"] for cr in check_runs if cr.get("status") != "completed"]
-              failed = [
-                  f"{cr['name']} ({cr.get('conclusion')})"
-                  for cr in check_runs
-                  if cr.get("status") == "completed" and cr.get("conclusion") not in ALLOWED_CONCLUSIONS
-              ]
+              with tempfile.NamedTemporaryFile("w", encoding="utf-8", delete=False) as tf:
+                  tf.write(body)
+                  body_path = tf.name
+              subprocess.run(
+                  ["gh", "pr", "comment", str(pr_number), "-R", REPO, "--body-file", body_path],
+                  check=True,
+              )
 
-              if failed:
-                  print("CI checks failed; aborting auto-merge:", ", ".join(failed), file=sys.stderr)
-                  sys.exit(1)
 
-              if not pending:
-                  passed = [f"{cr['name']} ({cr.get('conclusion')})" for cr in check_runs]
-                  print("All CI checks passed:", ", ".join(passed))
-                  break
+          def wait_for_all_checks(pr_number: int, head_sha: str) -> bool:
+              """Wait until all non-self check-runs on head_sha complete and pass."""
+              poll_interval = 15
+              max_wait = 900
+              start = time.monotonic()
 
-              if elapsed >= MAX_WAIT_SEC:
-                  print(f"Timed out waiting for pending checks: {', '.join(pending)}", file=sys.stderr)
-                  sys.exit(1)
+              while True:
+                  elapsed = time.monotonic() - start
+                  raw = subprocess.run(
+                      [
+                          "gh",
+                          "api",
+                          f"repos/{REPO}/commits/{head_sha}/check-runs?per_page=100",
+                          "--paginate",
+                          "--jq",
+                          ".check_runs[] | {name, status, conclusion}",
+                      ],
+                      check=True,
+                      capture_output=True,
+                      text=True,
+                  ).stdout
+                  all_runs = [json.loads(line) for line in raw.splitlines() if line.strip()]
+                  check_runs = [cr for cr in all_runs if cr.get("name") != SELF_JOB_NAME]
 
-              print(f"[{int(elapsed)}s] Waiting for pending checks: {', '.join(pending)}")
-              time.sleep(POLL_INTERVAL_SEC)
+                  if not check_runs:
+                      print(f"PR #{pr_number}: no CI check-runs found on {head_sha}; skipping merge.")
+                      return False
 
-          # Merge immediately if branch protection allows; fall back to --auto if protection requires queueing.
-          merge_cmd = [
-              "gh",
-              "pr",
-              "merge",
-              pr_url,
-              "--squash",
-              "--delete-branch",
-              "--match-head-commit",
-              head_sha,
-          ]
-          res = subprocess.run(merge_cmd, capture_output=True, text=True)
-          if res.returncode == 0:
-              print(res.stdout)
-              raise SystemExit(0)
+                  failed = [
+                      f"{cr['name']} ({cr.get('conclusion')})"
+                      for cr in check_runs
+                      if cr.get("status") == "completed"
+                      and cr.get("conclusion") not in ALLOWED_CONCLUSIONS
+                  ]
+                  if failed:
+                      print(f"PR #{pr_number}: CI failed ({', '.join(failed)}); skipping merge.")
+                      return False
 
-          print("Direct squash merge did not succeed immediately; retrying with --auto:")
-          print(res.stderr)
-          auto_res = subprocess.run(
-              [
+                  pending = [cr["name"] for cr in check_runs if cr.get("status") != "completed"]
+                  if not pending:
+                      passed = [f"{cr['name']} ({cr.get('conclusion')})" for cr in check_runs]
+                      print(f"PR #{pr_number}: all CI checks passed ({', '.join(passed)}).")
+                      return True
+
+                  if elapsed >= max_wait:
+                      print(f"PR #{pr_number}: timed out waiting for checks: {', '.join(pending)}")
+                      return False
+
+                  print(f"PR #{pr_number}: [{int(elapsed)}s] waiting for pending checks: {', '.join(pending)}")
+                  time.sleep(poll_interval)
+
+
+          def merge_pr(pr_number: int, pr_url: str, head_sha: str) -> None:
+              if DRY_RUN:
+                  print(f"[DRY RUN] Would squash-merge PR #{pr_number} ({head_sha})")
+                  return
+
+              # Re-check PR state right before merge in case an earlier workflow_run already merged it.
+              latest_pr = gh_api_json(f"repos/{REPO}/pulls/{pr_number}")
+              if latest_pr.get("state") != "open":
+                  print(f"PR #{pr_number} is already {latest_pr.get('state')}; nothing to do.")
+                  return
+
+              merge_cmd = [
                   "gh",
                   "pr",
                   "merge",
                   pr_url,
-                  "--auto",
                   "--squash",
                   "--delete-branch",
                   "--match-head-commit",
                   head_sha,
-              ],
-              capture_output=True,
-              text=True,
-          )
-          if auto_res.returncode != 0:
-              print(auto_res.stderr, file=sys.stderr)
-              sys.exit(auto_res.returncode)
-          print(auto_res.stdout)
+              ]
+              res = subprocess.run(merge_cmd, capture_output=True, text=True)
+              if res.returncode == 0:
+                  print(res.stdout.strip())
+                  return
+
+              print(f"Direct merge for PR #{pr_number} returned {res.returncode}; trying --auto:")
+              print(res.stderr.strip())
+              auto_res = subprocess.run(
+                  [
+                      "gh",
+                      "pr",
+                      "merge",
+                      pr_url,
+                      "--auto",
+                      "--squash",
+                      "--delete-branch",
+                      "--match-head-commit",
+                      head_sha,
+                  ],
+                  capture_output=True,
+                  text=True,
+              )
+              if auto_res.returncode != 0:
+                  print(auto_res.stderr.strip(), file=sys.stderr)
+                  sys.exit(auto_res.returncode)
+              print(auto_res.stdout.strip())
+
+
+          def find_target_prs() -> list[dict]:
+              if EVENT_NAME == "workflow_dispatch":
+                  if INPUT_PR_NUMBER:
+                      pr = gh_api_json(f"repos/{REPO}/pulls/{INPUT_PR_NUMBER}")
+                      return [pr]
+                  prs = gh_api_json(f"repos/{REPO}/pulls?state=open&base={TARGET_BASE}&per_page=100")
+                  return [
+                      p
+                      for p in prs
+                      if (p.get("user") or {}).get("login") == "dependabot[bot]"
+                      and not p.get("draft")
+                  ]
+
+              if not RUN_HEAD_BRANCH:
+                  return []
+              prs = gh_api_json(
+                  f"repos/{REPO}/pulls?state=open&base={TARGET_BASE}&head={OWNER}:{RUN_HEAD_BRANCH}&per_page=20"
+              )
+              return [
+                  p
+                  for p in prs
+                  if (p.get("user") or {}).get("login") == "dependabot[bot]"
+                  and not p.get("draft")
+                  and (not RUN_HEAD_SHA or (p.get("head") or {}).get("sha") == RUN_HEAD_SHA)
+              ]
+
+
+          target_prs = find_target_prs()
+          if not target_prs:
+              print("No matching open non-draft Dependabot PRs targeting develop.")
+              raise SystemExit(0)
+
+          for pr in target_prs:
+              pr_number = int(pr["number"])
+              pr_url = pr["html_url"]
+              head_sha = (pr.get("head") or {}).get("sha") or ""
+              base_ref = (pr.get("base") or {}).get("ref") or ""
+              user_login = (pr.get("user") or {}).get("login") or ""
+
+              if base_ref != TARGET_BASE or user_login != "dependabot[bot]" or pr.get("draft"):
+                  print(
+                      f"Skipping PR #{pr_number} (base={base_ref}, user={user_login}, draft={pr.get('draft')})."
+                  )
+                  continue
+
+              head_commit = gh_api_json(f"repos/{REPO}/commits/{head_sha}")
+              eligible, reasons = evaluate_policy(pr, head_commit)
+              print(f"PR #{pr_number} ({pr.get('title')}): eligible={eligible}")
+              for r in reasons:
+                  print(f"  - {r}")
+
+              if not eligible:
+                  post_manual_review_comment(pr_number, head_sha, reasons)
+                  continue
+
+              if wait_for_all_checks(pr_number, head_sha):
+                  merge_pr(pr_number, pr_url, head_sha)
           PY
