@@ -45,7 +45,6 @@ from detrending.detrend import detrend_landmark_dataframe  # noqa: E402
 from features.lm.lm_extractor import extract_lm_features_dataframe  # noqa: E402
 from features.rppg.hr_extraction import process_hr_extraction  # noqa: E402
 from features.rppg.hrv_extraction import (  # noqa: E402
-    compute_hrv_4metrics,
     correct_ibi_outliers,
     refine_peaks_parabolic,
 )
