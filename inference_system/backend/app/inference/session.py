@@ -6,7 +6,7 @@ from collections import deque
 import threading
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Callable, Deque, Mapping, Optional, Sequence
 
 import numpy as np

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -11,16 +10,12 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from inference_system.backend.app.main import create_app
-from inference_system.backend.app.predictor import ModelBundle, load_production_models
-
-
-REPO_ROOT = Path(__file__).resolve().parents[3]
-MODEL_DIR = REPO_ROOT / "learning" / "models" / "15s" / "production_p7a"
+from inference_system.backend.app.predictor import ModelBundle
 
 
 @pytest.fixture(scope="module")
-def bundle() -> ModelBundle:
-    return load_production_models(MODEL_DIR)
+def bundle(dummy_bundle: ModelBundle) -> ModelBundle:
+    return dummy_bundle
 
 
 def _mean_landmarks() -> dict[str, Any]:

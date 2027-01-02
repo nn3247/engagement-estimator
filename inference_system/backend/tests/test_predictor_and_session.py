@@ -22,15 +22,7 @@ from inference_system.backend.app.schemas import (
     WarmupMessage,
 )
 from inference_system.backend.app.session import InferenceSession, SessionConfig
-
-
-REPO_ROOT = Path(__file__).resolve().parents[3]
-MODEL_DIR = REPO_ROOT / "learning" / "models" / "15s" / "production_p7a"
-
-
-@pytest.fixture(scope="module")
-def production_bundle() -> ModelBundle:
-    return load_production_models(MODEL_DIR)
+from inference_system.backend.tests.conftest import MODEL_DIR, has_production_models
 
 
 def _mean_landmarks() -> dict[str, Any]:
@@ -128,10 +120,10 @@ def test_welford_and_causal_ema_math() -> None:
 
 
 def test_progressive_session_inference_visual_only_to_full_fusion(
-    production_bundle: ModelBundle,
+    dummy_bundle: ModelBundle,
 ) -> None:
     """Stream 25fps micro-batches across 0..52s and verify warmup -> visual_only -> full_fusion."""
-    session = InferenceSession(uid="uid_test", bundle=production_bundle)
+    session = InferenceSession(uid="uid_test", bundle=dummy_bundle)
     session.set_calibration(_mean_landmarks())
 
     frames = [_make_frame(i * 0.04) for i in range(int(52.0 * 25) + 1)]
@@ -165,10 +157,10 @@ def test_progressive_session_inference_visual_only_to_full_fusion(
 
 
 def test_face_missing_gt_5s_resets_ema_preserving_welford(
-    production_bundle: ModelBundle,
+    dummy_bundle: ModelBundle,
 ) -> None:
     """Continuous >5s undetected face while camera ON resets EMA but preserves Welford."""
-    session = InferenceSession(uid="uid_face_loss", bundle=production_bundle)
+    session = InferenceSession(uid="uid_face_loss", bundle=dummy_bundle)
     session.set_calibration(_mean_landmarks())
 
     # Warm up through 18s to populate Welford & Visual EMA.
@@ -191,13 +183,13 @@ def test_face_missing_gt_5s_resets_ema_preserving_welford(
 
 
 def test_pause_resume_preserves_state_and_enforces_300s_timeout(
-    production_bundle: ModelBundle,
+    dummy_bundle: ModelBundle,
 ) -> None:
     """Pause/resume preserves ring buffer, Welford, and EMA; 300s idle triggers timeout."""
     now_wall = 100.0
     session = InferenceSession(
         uid="uid_pause",
-        bundle=production_bundle,
+        bundle=dummy_bundle,
         clock=lambda: now_wall,
     )
     session.set_calibration(_mean_landmarks())
@@ -281,12 +273,84 @@ def test_resolve_bpm_outputs_masks_display_only() -> None:
     assert _resolve_bpm_outputs(float("nan"), 5.0) == (None, None)
 
 
-def test_load_production_models_without_training_dependencies(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Verify pls_model.joblib loads without importing learning/, lightgbm, or catboost (C-4)."""
+def test_inference_only_unpickler_redirects_dual_stream_pls_without_training_deps(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify _load_pls_joblib redirects training DualStreamPLS to DualStreamPLSAdapter in CI."""
+    import sys
+    import types
+
+    import joblib
+    from sklearn.cross_decomposition import PLSRegression
+
+    from inference_system.backend.app.inference.predictor import (
+        DualStreamPLSAdapter,
+        _load_pls_joblib,
+    )
+
+    # Create a temporary fake training module class to serialize with the exact pickled path.
+    fake_pkg = types.ModuleType("downstream_task")
+    fake_pls_mod = types.ModuleType("downstream_task.pls")
+
+    class DualStreamPLS:
+        def __init__(self) -> None:
+            self.n_vis = 3
+            self.n_bio = 3
+            self.scale = True
+            self.pls_vis = PLSRegression(n_components=3)
+            self.pls_bio = PLSRegression(n_components=3)
+            self.vis_signs_ = np.ones(3, dtype=np.float32)
+            self.bio_signs_ = np.ones(3, dtype=np.float32)
+
+    DualStreamPLS.__module__ = "downstream_task.pls"
+    DualStreamPLS.__qualname__ = "DualStreamPLS"
+    rng = np.random.default_rng(0)
+    obj = DualStreamPLS()
+    obj.pls_vis.fit(rng.normal(size=(20, 32)), rng.normal(size=(20, 1)))
+    obj.pls_bio.fit(rng.normal(size=(20, 7)), rng.normal(size=(20, 1)))
+
+    setattr(fake_pls_mod, "DualStreamPLS", DualStreamPLS)
+    monkeypatch.setitem(sys.modules, "downstream_task", fake_pkg)
+    monkeypatch.setitem(sys.modules, "downstream_task.pls", fake_pls_mod)
+
+    artifact_path = tmp_path / "pls_model.joblib"
+    joblib.dump({"pls_model": obj}, artifact_path)
+
+    blocked = ("lightgbm", "catboost", "downstream_task", "learning")
+
+    class _BlockTrainingDeps:
+        def find_spec(self, name: str, path: object, target: object = None) -> None:
+            if any(name == b or name.startswith(b + ".") for b in blocked):
+                raise ModuleNotFoundError(f"Blocked training dependency: {name}")
+            return None
+
+    for mod_name in list(sys.modules.keys()):
+        if any(mod_name == b or mod_name.startswith(b + ".") for b in blocked):
+            monkeypatch.delitem(sys.modules, mod_name, raising=False)
+
+    monkeypatch.setattr(sys, "meta_path", [_BlockTrainingDeps(), *sys.meta_path])
+
+    loaded = _load_pls_joblib(artifact_path)
+    adapter = loaded["pls_model"]
+    assert isinstance(adapter, DualStreamPLSAdapter)
+    z_v, _ = adapter.pls_vis.transform(
+        np.zeros((1, 32), dtype=np.float64), np.zeros((1, 1), dtype=np.float64)
+    )
+    assert z_v.shape == (1, 3)
+    assert np.all(np.isfinite(z_v))
+
+
+@pytest.mark.requires_model
+def test_load_production_models_without_training_dependencies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify real pls_model.joblib loads without importing learning/, lightgbm, or catboost (C-4)."""
+    if not has_production_models():
+        pytest.skip(f"Production model artifacts not found under {MODEL_DIR}")
     import sys
     from inference_system.backend.app.inference.predictor import (
         DualStreamPLSAdapter,
-        load_production_models,
     )
 
     blocked = ("lightgbm", "catboost", "downstream_task", "learning")
@@ -314,6 +378,19 @@ def test_load_production_models_without_training_dependencies(monkeypatch: pytes
     assert np.all(np.isfinite(z_v))
 
 
+@pytest.mark.requires_model
+def test_production_bundle_smoke_inference(production_bundle: ModelBundle) -> None:
+    """Smoke-test real production_p7a ONNX + joblib bundle end-to-end when models are present."""
+    session = InferenceSession(uid="uid_prod_smoke", bundle=production_bundle)
+    session.set_calibration(_mean_landmarks())
+    frames = [_make_frame(i * 0.04) for i in range(int(48.0 * 25) + 1)]
+    session.add_frames(frames)
+    pred = session.step()
+    assert isinstance(pred, PredictionMessage)
+    assert pred.inference_mode == "full_fusion"
+    assert 0.0 <= pred.concentration_score <= 1.0
+
+
 def test_causal_ema_ignores_nan_and_inf_without_poisoning() -> None:
     """Verify H-8: CausalEMA never becomes poisoned by NaN or +/-inf inputs."""
     ema = CausalEMA(alpha=0.5)
@@ -327,13 +404,13 @@ def test_causal_ema_ignores_nan_and_inf_without_poisoning() -> None:
 
 
 def test_pause_resume_before_first_frame_does_not_drop_frames_or_double_subtract(
-    production_bundle: ModelBundle,
+    dummy_bundle: ModelBundle,
 ) -> None:
     """Verify H-5: Pausing during calibration (before any frame arrives) does not discard subsequent frames."""
     now_wall = 1000.0
     session = InferenceSession(
         uid="test_pre_frame_pause",
-        bundle=production_bundle,
+        bundle=dummy_bundle,
         config=SessionConfig(),
         clock=lambda: now_wall,
     )
@@ -354,12 +431,12 @@ def test_pause_resume_before_first_frame_does_not_drop_frames_or_double_subtract
 
 
 def test_pause_during_in_flight_step_skips_predictor_mutation(
-    production_bundle: ModelBundle,
+    dummy_bundle: ModelBundle,
 ) -> None:
     """Verify H-6: If pause() occurs after snapshot_for_step(), step_from_snapshot() leaves Welford/EMA untouched."""
     session = InferenceSession(
         uid="test_inflight_pause",
-        bundle=production_bundle,
+        bundle=dummy_bundle,
         config=SessionConfig(),
     )
     session.set_calibration(_mean_landmarks())
@@ -378,12 +455,12 @@ def test_pause_during_in_flight_step_skips_predictor_mutation(
 
 
 def test_ring_buffer_respects_max_buffer_frames_cap(
-    production_bundle: ModelBundle,
+    dummy_bundle: ModelBundle,
 ) -> None:
     """Verify H-9: Dense micro-timestamps inside 65s window are bounded by max_buffer_frames."""
     session = InferenceSession(
         uid="test_dense_cap",
-        bundle=production_bundle,
+        bundle=dummy_bundle,
         config=SessionConfig(max_buffer_frames=200),
     )
     dense_frames = [_make_frame(i * 0.0001) for i in range(500)]
@@ -392,12 +469,12 @@ def test_ring_buffer_respects_max_buffer_frames_cap(
 
 
 def test_seven_second_face_gap_recovers_within_visual_window(
-    production_bundle: ModelBundle,
+    dummy_bundle: ModelBundle,
 ) -> None:
     """Verify H-7: 7s face loss recovers as soon as trailing 15s window has >=90% valid frames (not 65s)."""
     session = InferenceSession(
         uid="test_gap_recovery",
-        bundle=production_bundle,
+        bundle=dummy_bundle,
         config=SessionConfig(),
     )
     session.set_calibration(_mean_landmarks())

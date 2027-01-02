@@ -12,6 +12,7 @@ from .constants import (
     DEFAULT_VITAL_DIMS,
     DEFAULT_TOTAL_LATENT_DIMS,
 )
+from . import explicit_stats
 from .explicit_stats import compute_explicit_statistics
 from .hrv_features import HRV_FEATURE_NAMES, compute_causal_hrv_features
 
