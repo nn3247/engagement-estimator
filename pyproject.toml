@@ -62,3 +62,22 @@ dev = [
 
 [tool.uv]
 package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["inference_system/backend/tests"]
+markers = [
+    "requires_model: tests requiring local production_p7a model artifacts",
+]
+
+[tool.ruff]
+target-version = "py312"
+exclude = [
+    ".venv",
+    "node_modules",
+    "others",
+    "**/__pycache__",
+]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]

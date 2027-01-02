@@ -331,6 +331,16 @@ export async function POST(req: NextRequest) {
   ].join("\n");
 
   try {
+    const requestBody: Record<string, unknown> = {
+      model: modelId,
+      max_tokens: 4096,
+      system: systemPrompt,
+      messages: [{ role: "user", content: userPrompt }],
+    };
+    if (!modelId.startsWith("claude-haiku-4-5")) {
+      requestBody.output_config = { effort: "low" };
+    }
+
     const anthropicRes = await fetch("https://api.anthropic.com/v1/messages", {
       method: "POST",
       headers: {
@@ -338,13 +348,7 @@ export async function POST(req: NextRequest) {
         "x-api-key": apiKey,
         "anthropic-version": "2023-06-01",
       },
-      body: JSON.stringify({
-        model: modelId,
-        max_tokens: 600,
-        temperature: 0.2,
-        system: systemPrompt,
-        messages: [{ role: "user", content: userPrompt }],
-      }),
+      body: JSON.stringify(requestBody),
       cache: "no-store",
       signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     });
@@ -369,6 +373,8 @@ export async function POST(req: NextRequest) {
     }
 
     const anthropicJson = (await anthropicRes.json()) as {
+      stop_reason?: string | null;
+      usage?: Record<string, unknown>;
       content?: Array<{ type?: string; text?: string }>;
     };
     const summaryText = (anthropicJson.content ?? [])
@@ -379,6 +385,12 @@ export async function POST(req: NextRequest) {
       .trim();
 
     if (!summaryText) {
+      console.error("[/api/summarize] Empty summary text from Anthropic API:", {
+        model: modelId,
+        stop_reason: anthropicJson.stop_reason ?? null,
+        contentTypes: (anthropicJson.content ?? []).map((c) => c.type ?? "unknown"),
+        usage: anthropicJson.usage ?? null,
+      });
       return NextResponse.json(
         { error: "要約テキストを生成できませんでした。" },
         {
